@@ -1586,12 +1586,59 @@ def eski_surume_don(sebep, yeniden_ac=True):
         _programi_yeniden_ac()
 
 
-def _programi_yeniden_ac():
+DEVIR_DOSYASI = os.path.join(VERI_DIR, "devir.json")
+DEVIR_SURESI = 90  # saniye: yeni sürüm bu süre içinde açılmazsa devir geçersiz olur
+
+
+def _oturum_devri_hazirla(token):
+    """Yeniden başlatmada açık oturumu yeni sürüme aktarmak için tek kullanımlık, kısa ömürlü bir kod üretir.
+    Dosyaya sadece kodun özeti yazılır; kodun kendisi yeni programa ortam değişkeniyle verilir."""
+    s = SESSIONS.get(token)
+    if not s:
+        return None
+    kod = secrets.token_urlsafe(32)
+    tmp = DEVIR_DOSYASI + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"kod_hash": sha256(kod), "pid": s["pid"], "son": s["son"], "bitis": time.time() + DEVIR_SURESI}, f)
+    os.replace(tmp, DEVIR_DOSYASI)
+    return kod
+
+
+@route("POST", "/api/devir", giris=False)
+def api_devir(ctx, con):
+    kod = str(ctx["veri"].get("kod") or "")
+    try:
+        with open(DEVIR_DOSYASI, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        raise ApiHata("Oturum aktarılamadı, lütfen giriş yapın.", 401)
+    try:
+        os.remove(DEVIR_DOSYASI)  # tek kullanımlık: doğru da yanlış da olsa bir kez denenir
+    except OSError:
+        pass
+    if (not kod or not hmac.compare_digest(sha256(kod), d.get("kod_hash", "")) or time.time() > d.get("bitis", 0)
+            or time.time() - d.get("son", 0) > OTURUM_SURESI):
+        raise ApiHata("Oturum aktarılamadı, lütfen giriş yapın.", 401)
+    p = con.execute("SELECT * FROM personel WHERE id=? AND aktif=1", (d["pid"],)).fetchone()
+    if not p:
+        raise ApiHata("Oturum aktarılamadı, lütfen giriş yapın.", 401)
+    token = secrets.token_urlsafe(24)
+    SESSIONS[token] = {"pid": p["id"], "son": d["son"]}  # hareketsizlik süresi kaldığı yerden devam eder
+    ctx["cerez"] = token
+    denetime_yaz(con, p["id"], "OTURUM_GUNCELLEMEDE_DEVAM", None, {"surum": SURUM})
+    con.commit()
+    return {"ok": True}
+
+
+def _programi_yeniden_ac(devir_kodu=None):
     import subprocess
     bayrak = 0x00000008 if os.name == "nt" else 0  # DETACHED_PROCESS
     # Yeni exe kendi dosyalarını yeniden açsın (eski sürümün geçici klasörünü kullanmasın)
     env = {k: v for k, v in os.environ.items() if not (k.startswith("_PYI") or k.startswith("_MEIPASS"))}
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    env.pop("VERESIYE_DEVIR", None)
+    if devir_kodu:
+        env["VERESIYE_DEVIR"] = devir_kodu
     subprocess.Popen([EXE_YOLU, "--bekle"], cwd=os.path.dirname(EXE_YOLU), close_fds=True, creationflags=bayrak, env=env)
     threading.Timer(0.7, lambda: os._exit(0)).start()
 
@@ -1631,7 +1678,7 @@ def api_yeniden_baslat(ctx, con):
         raise ApiHata("Kurulacak güncelleme yok.")
     denetime_yaz(con, ctx["personel"]["id"], "GUNCELLEME", None, {"eski": SURUM, "yeni": GUNCELLEME.get("yeni_surum")})
     con.commit()
-    _programi_yeniden_ac()
+    _programi_yeniden_ac(_oturum_devri_hazirla(ctx["token"]))
     return {"ok": True}
 
 
@@ -1726,7 +1773,9 @@ def main():
             pass
         return
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    if pencere_ac(adres, srv):
+    devir = os.environ.pop("VERESIYE_DEVIR", "")
+    acilis = adres + (f"/?devir={urllib.parse.quote(devir)}" if devir else "")
+    if pencere_ac(acilis, srv):
         srv.shutdown()  # program penceresi kapatıldı
         return
     # Edge/tarayıcı ile açıldıysa sunucu bu pencere (veya arka plan) açık kaldıkça çalışır
