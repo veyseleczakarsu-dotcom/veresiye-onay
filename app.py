@@ -1515,8 +1515,10 @@ def belge_html(con, iid, notlar=False):
     odeme = (f"{tarih_g(d['odeme_zamani'])} &middot; {esc(d['odeme_personel_adi'])}" + (f" &middot; Not: {esc(d['odeme_notu'])}" if notlar and d["odeme_notu"] else "")
              if d["odeme_zamani"] else "Henüz borçtan düşülmedi")
     nd = 'class="np" style="padding:8px 14px;border:1px solid #888;color:#111;text-decoration:none"'
-    not_dugme = (f'<a href="/belge/{d["id"]}" {nd}>Ödeme notlarını gizle</a>' if notlar
-                 else f'<a href="/belge/{d["id"]}?notlar=1" {nd}>Ödeme notlarını göster</a>')
+    # location.replace: göster/gizle geçmişe yeni sayfa eklemez, "Programa dön" tek basışta döner
+    hedef = f'/belge/{d["id"]}' + ('' if notlar else '?notlar=1')
+    not_dugme = (f'<a href="{hedef}" onclick="location.replace(this.href);return false" {nd}>'
+                 + ('Ödeme notlarını gizle' if notlar else 'Ödeme notlarını göster') + '</a>')
     return f"""<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Veresiye İşlem Belgesi #{d['id']}</title>
 <style>body{{font-family:Segoe UI,Arial,sans-serif;max-width:820px;margin:24px auto;padding:0 16px;color:#111;font-size:14px}}
 h1{{font-size:20px;margin:0 0 4px}} h2{{font-size:15px;margin:22px 0 6px;border-bottom:1px solid #999}}
