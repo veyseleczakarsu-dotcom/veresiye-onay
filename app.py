@@ -264,6 +264,13 @@ CREATE TRIGGER IF NOT EXISTS kismi_odeme_degismez BEFORE UPDATE ON kismi_odeme
 CREATE TRIGGER IF NOT EXISTS kismi_odeme_silinmez BEFORE DELETE ON kismi_odeme
   BEGIN SELECT RAISE(ABORT, 'Kismi odeme kaydi silinemez'); END;
 
+-- Borçtan düşmeyi geri almak için hastaya giden onay kodları
+CREATE TABLE IF NOT EXISTS geri_alma_kod(
+  id INTEGER PRIMARY KEY, islem_id INTEGER NOT NULL REFERENCES islem(id), sebep TEXT NOT NULL, telefon TEXT NOT NULL,
+  mesaj TEXT, kod_tuz TEXT NOT NULL, kod_hash TEXT NOT NULL, gonderim TEXT NOT NULL, gonderim_ts REAL NOT NULL,
+  son_gecerlilik_ts REAL NOT NULL, deneme INTEGER NOT NULL DEFAULT 0, durum TEXT NOT NULL DEFAULT 'aktif',
+  personel_id INTEGER, saglayici TEXT, saglayici_ref TEXT);
+
 CREATE TABLE IF NOT EXISTS tel_degisim(
   id INTEGER PRIMARY KEY, hasta_id INTEGER NOT NULL REFERENCES hasta(id), yeni_telefon TEXT NOT NULL,
   kod_tuz TEXT NOT NULL, kod_hash TEXT NOT NULL, gonderim_ts REAL NOT NULL, son_gecerlilik_ts REAL NOT NULL,
@@ -1242,6 +1249,7 @@ def api_odendi(ctx, con, iid):
 
 @route("POST", r"/api/islem/(\d+)/odeme_geri_al", yonetici=True)
 def api_odeme_geri(ctx, con, iid):
+    # Geri alma hemen yapılmaz: hastaya SMS kodu gider, hasta kodu söyleyince geri alınır.
     pid = ctx["personel"]["id"]
     islem = con.execute("SELECT * FROM islem WHERE id=?", (int(iid),)).fetchone()
     if not islem or not islem["odeme_zamani"]:
@@ -1249,9 +1257,61 @@ def api_odeme_geri(ctx, con, iid):
     sebep = (ctx["veri"].get("sebep") or "").strip()
     if not sebep:
         raise ApiHata("Geri alma sebebini yazın.")
+    son = con.execute("SELECT MAX(gonderim_ts), COUNT(*) FROM geri_alma_kod WHERE islem_id=? AND gonderim>=?",
+                      (islem["id"], islem["odeme_zamani"])).fetchone()
+    if son[0] and time.time() - son[0] < CFG.getint("sms", "tekrar_gonderme_bekleme_saniye"):
+        raise ApiHata("Yeni kod için biraz bekleyin.")
+    if son[1] >= CFG.getint("sms", "islem_basina_en_fazla_sms"):
+        raise ApiHata("Bu geri alma için gönderilebilecek en fazla SMS sayısına ulaşıldı.")
+    hasta = con.execute("SELECT * FROM hasta WHERE id=?", (islem["hasta_id"],)).fetchone()
+    con.execute("UPDATE geri_alma_kod SET durum='gecersiz' WHERE islem_id=? AND durum='aktif'", (islem["id"],))
+    kod = f"{secrets.randbelow(1_000_000):06d}"
+    tuz = secrets.token_hex(16)
+    mesaj = (f"{CFG.get('genel', 'eczane_adi')} veresiye no {islem['id']}: odendi olarak kaydedilen bu borcunuz "
+             f"tekrar ACIK BORC yapilmak isteniyor. Kabul ediyorsaniz kodu eczane personeline soyleyin: {kod} . "
+             f"Kabul etmiyorsaniz kodu soylemeyin, borcunuz odenmis olarak kalir.")
+    ok, ref, ham = sms_gonder(hasta["telefon"], mesaj)
+    if not ok:
+        denetime_yaz(con, pid, "SMS_GONDERILEMEDI", islem["id"], {"amac": "borctan_dusme_geri_alma", "yanit": ham[:300]})
+        con.commit()
+        raise ApiHata("SMS gönderilemedi: " + ham[:300], 502)
+    t = time.time()
+    con.execute("INSERT INTO geri_alma_kod(islem_id, sebep, telefon, mesaj, kod_tuz, kod_hash, gonderim, gonderim_ts,"
+                " son_gecerlilik_ts, personel_id, saglayici, saglayici_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (islem["id"], sebep, hasta["telefon"], mesaj.replace(kod, "******"), tuz, sha256(tuz + kod), simdi(), t,
+                 t + CFG.getint("sms", "kod_suresi_dakika") * 60, pid, CFG.get("sms", "saglayici"), ref))
+    denetime_yaz(con, pid, "GERI_ALMA_KODU_GONDERILDI", islem["id"],
+                 {"telefon": hasta["telefon"], "sebep": sebep, "saglayici_ref": ref})
+    con.commit()
+    r = {"gonderildi": True, "telefon": telefon_goster(hasta["telefon"])}
+    if test_modu():
+        r["test_kodu"] = kod
+    return r
+
+
+@route("POST", r"/api/islem/(\d+)/odeme_geri_al_onayla", yonetici=True)
+def api_odeme_geri_onayla(ctx, con, iid):
+    pid = ctx["personel"]["id"]
+    islem = con.execute("SELECT * FROM islem WHERE id=?", (int(iid),)).fetchone()
+    if not islem or not islem["odeme_zamani"]:
+        raise ApiHata("Bu veresiye borçtan düşülmemiş.")
+    d = con.execute("SELECT * FROM geri_alma_kod WHERE islem_id=? AND durum='aktif' ORDER BY id DESC LIMIT 1",
+                    (islem["id"],)).fetchone()
+    if not d or time.time() > d["son_gecerlilik_ts"]:
+        raise ApiHata("Geçerli bir kod yok. Hastaya yeniden kod gönderin.")
+    kod = re.sub(r"\D", "", str(ctx["veri"].get("kod") or ""))
+    if not hmac.compare_digest(sha256(d["kod_tuz"] + kod), d["kod_hash"]):
+        deneme = d["deneme"] + 1
+        bitti = deneme >= CFG.getint("sms", "en_fazla_deneme")
+        con.execute("UPDATE geri_alma_kod SET deneme=?, durum=? WHERE id=?", (deneme, "gecersiz" if bitti else "aktif", d["id"]))
+        denetime_yaz(con, pid, "HATALI_KOD", islem["id"], {"amac": "borctan_dusme_geri_alma", "deneme": deneme})
+        con.commit()
+        raise ApiHata("Kod hatalı." + (" Deneme hakkı bitti, yeni kod gönderin." if bitti else ""))
+    con.execute("UPDATE geri_alma_kod SET durum='kullanildi' WHERE id=?", (d["id"],))
     con.execute("UPDATE islem SET odeme_zamani=NULL, odeme_personel_id=NULL, odeme_notu=NULL WHERE id=?", (islem["id"],))
     denetime_yaz(con, pid, "BORCTAN_DUSME_GERI_ALINDI", islem["id"], {
-        "onceki_odeme_zamani": islem["odeme_zamani"], "sebep": sebep})
+        "onceki_odeme_zamani": islem["odeme_zamani"], "sebep": d["sebep"], "hasta_kodla_onayladi": True,
+        "saglayici_ref": d["saglayici_ref"]})
     con.commit()
     return {"ok": True}
 
@@ -1390,7 +1450,8 @@ OLAY_ADI = {
     "SMS_GONDERILEMEDI": "SMS gönderilemedi", "HATALI_KOD": "Hatalı kod girildi",
     "KOD_SURESI_DOLDU": "Kodun süresi doldu", "HASTA_KOD_ILE_ONAYLADI": "Hasta SMS koduyla onayladı",
     "ISLEM_IPTAL": "İşlem iptal edildi", "BORCTAN_DUSULDU": "Borçtan düşüldü",
-    "BORCTAN_DUSME_GERI_ALINDI": "Borçtan düşme geri alındı", "SMS_TESLIM_RAPORU": "SMS firmasından teslim raporu alındı",
+    "BORCTAN_DUSME_GERI_ALINDI": "Borçtan düşme geri alındı (hasta kodla onayladı)",
+    "GERI_ALMA_KODU_GONDERILDI": "Borçtan düşmeyi geri almak için hastaya kod gönderildi", "SMS_TESLIM_RAPORU": "SMS firmasından teslim raporu alındı",
     "SAAT_GERIYE_ALINMIS": "UYARI: Bilgisayar saati geriye alınmış", "ESKI_KAYITLAR_ALINDI": "Eski kayıtlar içeri alındı",
     "GUNCELLEME": "Program güncellendi", "KAYIT_BIRLESTIRILDI": "Başka kayıt dosyası eklendi",
     "HASTA_DUZELTILDI": "Hasta bilgisi düzeltildi", "KISMI_ODEME": "Kısmi ödeme yapıldı", "HASTA_SILINDI": "Hasta silindi",

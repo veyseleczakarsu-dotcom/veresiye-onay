@@ -280,7 +280,7 @@ const gizle = id => $(id).classList.add('gizli');
 const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
 const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
-const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
+const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
 
 async function api(yol, veri) {
   const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(veri)};
@@ -631,11 +631,20 @@ function borctanDus(id) {
   };
   goster('odemeModal');
 }
-async function odemeGeriAl(id) {
-  const sebep = prompt('Borçtan düşme geri alınıyor. Sebep (zorunlu):', '');
-  if (!sebep) return;
-  try { await api(`/api/islem/${id}/odeme_geri_al`, {sebep}); kayitlariGetir(); detay(id); }
-  catch (e) { alert(e.message); }
+function odemeGeriAl(id) {
+  goster('geriAlAlan'); $('gaSebep').focus();
+}
+async function gaKodGonder(id) {
+  try {
+    const r = await api(`/api/islem/${id}/odeme_geri_al`, {sebep: $('gaSebep').value});
+    goster('gaKodSatir'); $('gaSebep').disabled = true;
+    $('gaMesaj').innerHTML = `<div class="mesaj m-bilgi">Kod hastanın telefonuna (${esc(r.telefon)}) gönderildi. Hastadan kodu isteyin ve aşağıya yazın.${r.test_kodu ? ` TEST kodu: <b>${r.test_kodu}</b>` : ''}</div>`;
+    $('gaKod').focus();
+  } catch (e) { mesaj('gaMesaj', 'hata', e.message); }
+}
+async function gaOnayla(id) {
+  try { await api(`/api/islem/${id}/odeme_geri_al_onayla`, {kod: $('gaKod').value}); kayitlariGetir(); detay(id); }
+  catch (e) { mesaj('gaMesaj', 'hata', e.message); }
 }
 async function detay(id) {
   const d = await api('/api/islem/' + id);
@@ -657,8 +666,13 @@ async function detay(id) {
     <div class="satir" style="margin-top:12px">
       ${d.sms.length ? `<button class="b" onclick="teslimSorgula(${d.id})">SMS firmasından teslim durumunu sorgula</button>`:''}
       ${d.durum==='onaylandi' && !d.odeme_zamani ? `<button class="b birincil" onclick="borctanDus(${d.id})">Borçtan düş</button>`:''}
-      ${d.odeme_zamani && DURUM.personel.yonetici ? `<button class="b tehlike" onclick="odemeGeriAl(${d.id})">Borçtan düşmeyi geri al</button>`:''}
-    </div>`;
+      ${d.odeme_zamani && DURUM.personel.yonetici ? `<button class="b tehlike" onclick="odemeGeriAl(${d.id})">Borçtan düşmeyi geri al</button>`:''}</div>
+    ${d.odeme_zamani && DURUM.personel.yonetici ? `<div id="geriAlAlan" class="mesaj m-bilgi gizli" style="margin-top:12px"><b>Borçtan düşmeyi geri al.</b> Bunun için hastanın onayı gerekir: hastanın telefonuna kod gider, hasta kodu söyleyince borç tekrar açık olur.
+      <p><input id="gaSebep" placeholder="Geri alma sebebi (zorunlu)" style="width:100%"></p>
+      <div class="satir"><button class="b" onclick="gaKodGonder(${d.id})">Hastaya kod gönder</button></div>
+      <div id="gaKodSatir" class="satir gizli" style="margin-top:8px"><input id="gaKod" class="kod" maxlength="6" inputmode="numeric" placeholder="______">
+        <button class="b birincil" onclick="gaOnayla(${d.id})">Onayla ve geri al</button><button class="b" onclick="gaKodGonder(${d.id})">Kodu tekrar gönder</button></div>
+      <div id="gaMesaj"></div></div>`:''}`;
   goster('modal');
 }
 function modalKapat() { gizle('modal'); if (!$('s-kayitlar').classList.contains('gizli')) kayitlariGetir(); }
