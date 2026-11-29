@@ -554,9 +554,11 @@ ATLA = {"appdata", "node_modules", ".git", "$recycle.bin", "windows", "program f
 
 def eski_kayitlari_bul():
     """Bilgisayarda (kullanıcı klasörü ve programın çevresi) başka veresiye.db dosyalarını arar."""
-    kokler = [os.path.expanduser("~"), os.path.dirname(BASE), BASE]
+    import tempfile
+    # Geçici klasör de taranır: zip dosyası çıkarılmadan içinden açılan program kayıtlarını oraya yazmış olabilir
+    kokler = [os.path.expanduser("~"), tempfile.gettempdir(), os.path.dirname(BASE), BASE]
     if os.name == "nt":
-        kokler.append("C:\\")
+        kokler += [f"{h}:\\" for h in "CDEF" if os.path.exists(f"{h}:\\")]
     bulunan, gorulen = [], set()
     bitis = time.time() + 20
     for kok in kokler:
