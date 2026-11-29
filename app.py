@@ -1270,9 +1270,26 @@ def api_dogrula(ctx, con):
 
 @route("GET", "/api/denetim", yonetici=True)
 def api_denetim(ctx, con):
-    return [dict(r) for r in con.execute(
-        "SELECT d.*, p.ad AS personel_adi FROM denetim d LEFT JOIN personel p ON p.id=d.personel_id "
-        "ORDER BY d.id DESC LIMIT 300")]
+    sonuc = []
+    for r in con.execute(
+            "SELECT d.*, p.ad AS personel_adi, i.notlar AS islem_notu FROM denetim d "
+            "LEFT JOIN personel p ON p.id=d.personel_id LEFT JOIN islem i ON i.id=d.islem_id "
+            "ORDER BY d.id DESC LIMIT 300"):
+        d = dict(r)
+        try:
+            v = json.loads(d["veri"])
+        except ValueError:
+            v = {}
+        notlar = []
+        if d["olay"] == "VERESIYE_ACILDI" and d.pop("islem_notu", None):
+            notlar.append(r["islem_notu"])
+        d.pop("islem_notu", None)
+        for anahtar in ("not", "sebep"):
+            if isinstance(v, dict) and v.get(anahtar):
+                notlar.append(str(v[anahtar]))
+        d["not"] = " · ".join(notlar)
+        sonuc.append(d)
+    return sonuc
 
 
 @route("GET", "/api/personel", yonetici=True)
