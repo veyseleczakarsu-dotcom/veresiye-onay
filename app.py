@@ -102,7 +102,7 @@ yedek_saat_araligi = 6
 saglayici = sahte
 kod_suresi_dakika = 5
 en_fazla_deneme = 3
-tekrar_gonderme_bekleme_saniye = 60
+tekrar_gonderme_bekleme_saniye = 2
 ; bir işlem için en fazla kaç kez kod gönderilebilir
 islem_basina_en_fazla_sms = 5
 
@@ -172,6 +172,22 @@ def ayarlari_yukle():
     return c
 
 
+def _ayar_tasi(bolum, anahtar, eski, yeni):
+    """Kullanıcının ayarlar.ini dosyasında eski varsayılan değer duruyorsa yenisiyle değiştirir (yorumlar korunur)."""
+    try:
+        with open(CFG_PATH, encoding="utf-8") as f:
+            metin = f.read()
+    except OSError:
+        return
+    desen = re.compile(rf"^(\s*{re.escape(anahtar)}\s*=\s*){re.escape(eski)}[ \t]*$", re.M)
+    yeni_metin, n = desen.subn(lambda m: m.group(1) + yeni, metin)
+    if n:
+        with open(CFG_PATH, "w", encoding="utf-8") as f:
+            f.write(yeni_metin)
+
+
+ayarlari_yukle()
+_ayar_tasi("sms", "tekrar_gonderme_bekleme_saniye", "60", "2")  # 1.0.8: kullanıcı isteğiyle 60 sn -> 2 sn
 CFG = ayarlari_yukle()
 OTURUM_SURESI = CFG.getint("genel", "oturum_zaman_asimi_dakika") * 60
 
