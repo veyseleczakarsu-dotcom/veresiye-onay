@@ -242,7 +242,7 @@ const gizle = id => $(id).classList.add('gizli');
 const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
 const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
-const OLAY = {SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
+const OLAY = {KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
 
 async function api(yol, veri) {
   const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(veri)};
@@ -326,11 +326,20 @@ async function eskiAra(alan, kurulum) {
     }
     if (kurulum) goster('eskiKurulum');
     $(alan).innerHTML = (kurulum ? '<p>Bilgisayarınızda programın eski kayıtları bulundu. Bunlarla devam etmek için seçin; eski şifrenizle giriş yaparsınız.</p>' : '')
-      + (r.iceri_alinabilir ? '' : '<div class="mesaj m-uyari">Bu programda zaten veresiye işlemi olduğu için eski kayıtlar üzerine alınamaz.</div>')
+      + (kurulum ? '' : '<p class="soluk">"Bu programa ekle" derseniz o dosyadaki hastalar ve veresiyeler, şu anki kayıtlarınızın yanına eklenir. Hiçbir kayıt silinmez.</p>')
       + r.bulunan.map((b, i) => `<div class="mesaj m-bilgi"><b>${b.hasta} hasta, ${b.islem} işlem</b> · son kayıt ${tarih(b.son_kayit)}
         <div class="soluk">Hastalar: ${esc(b.ornek_hastalar.join(', '))}${b.hasta > 5 ? '…' : ''}</div>
         <div class="soluk" style="word-break:break-all">${esc(b.yol)}</div>
-        ${r.iceri_alinabilir ? `<button class="b birincil" style="margin-top:6px" onclick="eskiAl(ESKI_LISTE[${i}].yol, '${alan}')">Bu kayıtları kullan</button>` : ''}</div>`).join('');
+        ${kurulum && r.iceri_alinabilir ? `<button class="b birincil" style="margin-top:6px" onclick="eskiAl(ESKI_LISTE[${i}].yol, '${alan}')">Bu kayıtları kullan</button>` : ''}
+        ${!kurulum ? (b.eklendi ? '<div style="margin-top:6px;font-weight:600;color:var(--ok)">✓ Bu programa eklendi</div>' : `<button class="b birincil" style="margin-top:6px" onclick="eskiBirlestir(ESKI_LISTE[${i}].yol, '${alan}')">Bu programa ekle</button>`) : ''}</div>`).join('');
+  } catch (e) { mesaj(alan, 'hata', e.message); }
+}
+async function eskiBirlestir(yol, alan) {
+  if (!confirm('Bu dosyadaki hastalar ve veresiyeler şu anki kayıtlara eklensin mi? Hiçbir kayıt silinmez.')) return;
+  try {
+    const r = await api('/api/eski_kayit_birlestir', {yol});
+    alert(`Eklendi: ${r.islem} veresiye işlemi, ${r.yeni_hasta} yeni hasta.` + (r.kaynak_zincir_saglam ? '' : ' UYARI: o dosyanın kayıt zinciri bozuk bulundu, belgede belirtilecek.'));
+    eskiAra(alan);
   } catch (e) { mesaj(alan, 'hata', e.message); }
 }
 async function eskiAl(yol, alan) {
@@ -519,7 +528,7 @@ async function detay(id) {
     <p class="soluk">Açan: ${esc(d.personel_adi)} (${tarih(d.olusturma)})${d.onaylayan_adi ? ` · Kodu giren: ${esc(d.onaylayan_adi)}`:''}${d.notlar ? ` · Not: ${esc(d.notlar)}`:''}${d.odeme_notu ? ` · Ödeme notu: ${esc(d.odeme_notu)}`:''}</p>
     <table><tr><th>İlaç</th><th>Barkod</th><th>Adet</th></tr>${d.kalemler.map(k => `<tr><td>${esc(k.ilac_adi)}</td><td>${esc(k.barkod||'-')}</td><td>${k.adet}</td></tr>`).join('')}</table>
     <h2 style="margin-top:16px">Geçmiş</h2>
-    <table>${d.denetim.map(r => `<tr><td style="white-space:nowrap">${tarih(r.zaman)}</td><td>${esc(OLAY[r.olay]||r.olay)}</td><td>${esc(r.personel_adi||'-')}</td></tr>`).join('')}</table>
+    <table>${d.denetim.map(r => `<tr><td style="white-space:nowrap">${tarih(r.zaman)}</td><td>${esc(OLAY[r.olay]||r.olay)}${r.ithal ? ' <span class="soluk">(eski dosyadan)</span>' : ''}</td><td>${esc(r.personel_adi||'-')}</td></tr>`).join('')}</table>
     ${d.durum==='bekliyor' ? `<div class="mesaj m-bilgi" style="margin-top:12px"><b>Bu işlem hastanın onayını bekliyor.</b> Hastanın telefonuna gelen kodu girin ya da yeni kod gönderin.
       <div class="satir" style="margin-top:8px"><input id="dKod" class="kod" maxlength="6" inputmode="numeric" placeholder="______">
       <button class="b birincil" onclick="detayOnayla(${d.id})">Onayla</button><button class="b" onclick="detayTekrar(${d.id})">Kodu tekrar gönder</button>

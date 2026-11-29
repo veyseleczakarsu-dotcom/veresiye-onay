@@ -207,7 +207,7 @@ CREATE TABLE IF NOT EXISTS islem(
   onay_zamani TEXT, onaylayan_id INTEGER REFERENCES personel(id),
   odeme_zamani TEXT, odeme_personel_id INTEGER REFERENCES personel(id), odeme_notu TEXT,
   iptal_zamani TEXT, iptal_eden_id INTEGER REFERENCES personel(id),
-  notlar TEXT);
+  notlar TEXT, ithal_id INTEGER, eski_no INTEGER);
 
 CREATE TABLE IF NOT EXISTS islem_kalem(
   id INTEGER PRIMARY KEY, islem_id INTEGER NOT NULL REFERENCES islem(id),
@@ -222,6 +222,20 @@ CREATE TABLE IF NOT EXISTS otp(
   durum TEXT NOT NULL DEFAULT 'aktif',      -- aktif | kullanildi | gecersiz
   saglayici TEXT, saglayici_ref TEXT, saglayici_yanit TEXT,
   teslim_durumu TEXT, teslim_zamani TEXT);
+
+-- Başka bir kayıt dosyasından birleştirilen veriler
+CREATE TABLE IF NOT EXISTS ithal(
+  id INTEGER PRIMARY KEY, zaman TEXT NOT NULL, kaynak TEXT NOT NULL, kaynak_son_hash TEXT NOT NULL,
+  kaynak_zincir_saglam INTEGER NOT NULL, ozet TEXT NOT NULL);
+-- Kaynak dosyanın denetim kayıtları, kendi hash'leriyle birebir (kendi içinde doğrulanabilir)
+CREATE TABLE IF NOT EXISTS ithal_denetim(
+  id INTEGER PRIMARY KEY, ithal_id INTEGER NOT NULL REFERENCES ithal(id), eski_id INTEGER NOT NULL,
+  zaman TEXT NOT NULL, personel_id INTEGER, personel_adi TEXT, olay TEXT NOT NULL,
+  eski_islem_id INTEGER, islem_id INTEGER, veri TEXT NOT NULL, onceki_hash TEXT NOT NULL, hash TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS ithal_denetim_degismez BEFORE UPDATE ON ithal_denetim
+  BEGIN SELECT RAISE(ABORT, 'Aktarilan denetim kaydi degistirilemez'); END;
+CREATE TRIGGER IF NOT EXISTS ithal_denetim_silinmez BEFORE DELETE ON ithal_denetim
+  BEGIN SELECT RAISE(ABORT, 'Aktarilan denetim kaydi silinemez'); END;
 
 CREATE TABLE IF NOT EXISTS tel_degisim(
   id INTEGER PRIMARY KEY, hasta_id INTEGER NOT NULL REFERENCES hasta(id), yeni_telefon TEXT NOT NULL,
@@ -323,6 +337,8 @@ def db_hazirla(yedekle=True):
         _kolon_ekle(con, "hasta", "kimlik_goruldu", "INTEGER NOT NULL DEFAULT 0")
         _kolon_ekle(con, "otp", "teslim_durumu", "TEXT")
         _kolon_ekle(con, "otp", "teslim_zamani", "TEXT")
+        _kolon_ekle(con, "islem", "ithal_id", "INTEGER")
+        _kolon_ekle(con, "islem", "eski_no", "INTEGER")
     con.executescript(SEMA)
     con.commit()
     con.close()
@@ -588,7 +604,16 @@ def api_eski_kayitlar(ctx, con):
     kurulum = con.execute("SELECT COUNT(*) FROM personel").fetchone()[0] == 0
     if not kurulum and not (ctx["personel"] and ctx["personel"]["yonetici"]):
         raise ApiHata("Bu işlem için yönetici girişi gerekli.", 403)
-    return {"bulunan": eski_kayitlari_bul(), "iceri_alinabilir": _iceri_alinabilir(con), "veri_klasoru": VERI_DIR}
+    bulunan = eski_kayitlari_bul()
+    for b in bulunan:
+        try:
+            k = sqlite3.connect(f"file:{b['yol']}?mode=ro", uri=True)
+            r = k.execute("SELECT hash FROM denetim ORDER BY id DESC LIMIT 1").fetchone()
+            k.close()
+            b["eklendi"] = bool(r and con.execute("SELECT 1 FROM ithal WHERE kaynak_son_hash=?", (r[0],)).fetchone())
+        except Exception:
+            b["eklendi"] = False
+    return {"bulunan": bulunan, "iceri_alinabilir": _iceri_alinabilir(con), "veri_klasoru": VERI_DIR}
 
 
 @route("POST", "/api/eski_kayit_al", giris=False)
@@ -625,6 +650,107 @@ def api_eski_kayit_al(ctx, con):
     SESSIONS.clear()
     ctx["cerez"] = ""
     return {"ok": True, "ayar_alindi": ayar_alindi, "ozet": _db_ozet(DB_PATH)}
+
+
+def _zincir_dogrula_rows(rows):
+    onceki = "0" * 64
+    for r in rows:
+        beklenen = sha256(f"{onceki}|{r['zaman']}|{r['personel_id']}|{r['olay']}|{r['islem_id']}|{r['veri']}")
+        if r["onceki_hash"] != onceki or r["hash"] != beklenen:
+            return False, onceki
+        onceki = r["hash"]
+    return True, onceki
+
+
+@route("POST", "/api/eski_kayit_birlestir", yonetici=True)
+def api_eski_kayit_birlestir(ctx, con):
+    """Başka bir kayıt dosyasındaki hastaları, ilaçları ve veresiye işlemlerini mevcut kayıtlara EKLER.
+    Hiçbir mevcut kayıt silinmez/değişmez. Kaynağın denetim zinciri birebir saklanır ve bu programın
+    zincirine kaynağın son özeti (hash) yazılarak bağlanır."""
+    yol = ctx["veri"].get("yol") or ""
+    if os.path.basename(yol) != "veresiye.db" or not os.path.isfile(yol) or not _db_ozet(yol):
+        raise ApiHata("Seçilen dosya okunamadı.")
+    if os.path.normcase(os.path.abspath(yol)) == os.path.normcase(os.path.abspath(DB_PATH)):
+        raise ApiHata("Bu, programın şu anki kayıt dosyası.")
+    k = sqlite3.connect(f"file:{yol}?mode=ro", uri=True)
+    k.row_factory = sqlite3.Row
+    try:
+        kden = k.execute("SELECT * FROM denetim ORDER BY id").fetchall()
+        saglam, son_hash = _zincir_dogrula_rows(kden)
+        if con.execute("SELECT 1 FROM ithal WHERE kaynak_son_hash=?", (son_hash,)).fetchone():
+            raise ApiHata("Bu kayıtlar daha önce eklenmiş.")
+        con.commit()
+        yedek_al()  # birleştirmeden önceki halin yedeği
+        pid = ctx["personel"]["id"]
+        cur = con.execute("INSERT INTO ithal(zaman, kaynak, kaynak_son_hash, kaynak_zincir_saglam, ozet) VALUES(?,?,?,?,?)",
+                          (simdi(), yol, son_hash, 1 if saglam else 0, "{}"))
+        iid = cur.lastrowid
+        # personel: aynı ad varsa ona eşle, yoksa eski şifresiyle ekle
+        pmap, padi = {}, {}
+        for p in k.execute("SELECT * FROM personel"):
+            padi[p["id"]] = p["ad"]
+            var = con.execute("SELECT id FROM personel WHERE lower(ad)=lower(?)", (p["ad"],)).fetchone()
+            if var:
+                pmap[p["id"]] = var[0]
+            else:
+                pmap[p["id"]] = con.execute(
+                    "INSERT INTO personel(ad, pin_tuz, pin_hash, yonetici, aktif, olusturma) VALUES(?,?,?,?,?,?)",
+                    (p["ad"], p["pin_tuz"], p["pin_hash"], p["yonetici"], p["aktif"], p["olusturma"])).lastrowid
+        P = lambda x: pmap.get(x) if x is not None else None
+        # hasta: aynı telefon varsa ona eşle
+        hmap, yeni_hasta = {}, 0
+        for h in k.execute("SELECT * FROM hasta"):
+            h = dict(h)
+            var = con.execute("SELECT id FROM hasta WHERE telefon=?", (h["telefon"],)).fetchone()
+            if var:
+                hmap[h["id"]] = var[0]
+            else:
+                yeni_hasta += 1
+                hmap[h["id"]] = con.execute(
+                    "INSERT INTO hasta(ad_soyad, telefon, aydinlatma_zamani, olusturma, olusturan_id, tc_kimlik, kimlik_goruldu)"
+                    " VALUES(?,?,?,?,?,?,?)", (h["ad_soyad"], h["telefon"], h.get("aydinlatma_zamani"), h["olusturma"],
+                                               P(h.get("olusturan_id")), h.get("tc_kimlik"), h.get("kimlik_goruldu") or 0)).lastrowid
+        for i in k.execute("SELECT * FROM ilac"):
+            con.execute("INSERT OR IGNORE INTO ilac(barkod, ad) VALUES(?,?)", (i["barkod"], i["ad"]))
+        # işlemler (orijinal tarih ve personel bilgileriyle)
+        imap = {}
+        for i in k.execute("SELECT * FROM islem ORDER BY id"):
+            i = dict(i)
+            yeni = con.execute(
+                "INSERT INTO islem(hasta_id, personel_id, durum, olusturma, notlar, ithal_id, eski_no) VALUES(?,?,?,?,?,?,?)",
+                (hmap[i["hasta_id"]], P(i["personel_id"]), "bekliyor", i["olusturma"], i.get("notlar"), iid, i["id"])).lastrowid
+            imap[i["id"]] = yeni
+            for kl in k.execute("SELECT * FROM islem_kalem WHERE islem_id=? ORDER BY id", (i["id"],)):
+                con.execute("INSERT INTO islem_kalem(islem_id, barkod, ilac_adi, adet) VALUES(?,?,?,?)",
+                            (yeni, kl["barkod"], kl["ilac_adi"], kl["adet"]))
+            con.execute("UPDATE islem SET durum=?, onay_zamani=?, onaylayan_id=?, odeme_zamani=?, odeme_personel_id=?,"
+                        " odeme_notu=?, iptal_zamani=?, iptal_eden_id=? WHERE id=?",
+                        (i["durum"], i.get("onay_zamani"), P(i.get("onaylayan_id")), i.get("odeme_zamani"),
+                         P(i.get("odeme_personel_id")), i.get("odeme_notu"), i.get("iptal_zamani"),
+                         P(i.get("iptal_eden_id")), yeni))
+            for o in k.execute("SELECT * FROM otp WHERE islem_id=? ORDER BY id", (i["id"],)):
+                o = dict(o)
+                con.execute("INSERT INTO otp(islem_id, telefon, mesaj, kod_tuz, kod_hash, gonderim, gonderim_ts,"
+                            " son_gecerlilik_ts, deneme, durum, saglayici, saglayici_ref, saglayici_yanit, teslim_durumu,"
+                            " teslim_zamani) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (yeni, o["telefon"], o["mesaj"], o["kod_tuz"], o["kod_hash"], o["gonderim"], o["gonderim_ts"],
+                             o["son_gecerlilik_ts"], o["deneme"],
+                             "gecersiz" if o["durum"] == "aktif" else o["durum"], o["saglayici"], o["saglayici_ref"],
+                             o["saglayici_yanit"], o.get("teslim_durumu"), o.get("teslim_zamani")))
+        for d in kden:
+            con.execute("INSERT INTO ithal_denetim(ithal_id, eski_id, zaman, personel_id, personel_adi, olay, eski_islem_id,"
+                        " islem_id, veri, onceki_hash, hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (iid, d["id"], d["zaman"], d["personel_id"], padi.get(d["personel_id"]), d["olay"], d["islem_id"],
+                         imap.get(d["islem_id"]), d["veri"], d["onceki_hash"], d["hash"]))
+        ozet = {"kaynak": yol, "yeni_hasta": yeni_hasta, "islem": len(imap), "kaynak_denetim_kaydi": len(kden),
+                "kaynak_son_hash": son_hash, "kaynak_zincir_saglam": saglam,
+                "islem_eslesme": {str(a): b for a, b in imap.items()}}
+        con.execute("UPDATE ithal SET ozet=? WHERE id=?", (json.dumps(ozet, ensure_ascii=False), iid))
+        denetime_yaz(con, pid, "KAYIT_BIRLESTIRILDI", None, ozet)
+        con.commit()
+        return ozet
+    finally:
+        k.close()
 
 
 @route("POST", "/api/kurulum", giris=False)
@@ -1020,6 +1146,13 @@ def api_islem_detay(ctx, con, iid):
     d["denetim"] = [dict(r) for r in con.execute(
         "SELECT d.*, p.ad AS personel_adi FROM denetim d LEFT JOIN personel p ON p.id=d.personel_id "
         "WHERE d.islem_id=? ORDER BY d.id", (int(iid),))]
+    eski = [dict(r, ithal=True) for r in con.execute(
+        "SELECT id, zaman, olay, personel_adi, hash, eski_id FROM ithal_denetim WHERE islem_id=? ORDER BY id", (int(iid),))]
+    d["denetim"] = eski + d["denetim"]
+    if d.get("ithal_id"):
+        r = con.execute("SELECT * FROM ithal WHERE id=?", (d["ithal_id"],)).fetchone()
+        d["ithal"] = {"zaman": r["zaman"], "kaynak": r["kaynak"], "zincir_saglam": bool(r["kaynak_zincir_saglam"]),
+                      "son_hash": r["kaynak_son_hash"]} if r else None
     return d
 
 
@@ -1088,7 +1221,7 @@ OLAY_ADI = {
     "ISLEM_IPTAL": "İşlem iptal edildi", "BORCTAN_DUSULDU": "Borçtan düşüldü",
     "BORCTAN_DUSME_GERI_ALINDI": "Borçtan düşme geri alındı", "SMS_TESLIM_RAPORU": "SMS firmasından teslim raporu alındı",
     "SAAT_GERIYE_ALINMIS": "UYARI: Bilgisayar saati geriye alınmış", "ESKI_KAYITLAR_ALINDI": "Eski kayıtlar içeri alındı",
-    "GUNCELLEME": "Program güncellendi", "SURUM_GERI_ALINDI": "Önceki sürüme dönüldü",
+    "GUNCELLEME": "Program güncellendi", "KAYIT_BIRLESTIRILDI": "Başka kayıt dosyası eklendi", "SURUM_GERI_ALINDI": "Önceki sürüme dönüldü",
 }
 
 
@@ -1108,8 +1241,14 @@ def belge_html(con, iid):
     uyari = ("<div style='border:3px solid #b42318;color:#b42318;padding:10px;font-weight:700;margin:12px 0'>"
              "BU İŞLEM TEST MODUNDA YAPILMIŞTIR. SMS GERÇEKTEN GÖNDERİLMEMİŞTİR, İSPAT DEĞERİ YOKTUR.</div>") if test_islem else ""
     saat_uyari = con.execute("SELECT COUNT(*) FROM denetim WHERE olay='SAAT_GERIYE_ALINMIS'").fetchone()[0]
-    den = "".join(f"<tr><td>{r['id']}</td><td>{tarih_g(r['zaman'])}</td><td>{esc(OLAY_ADI.get(r['olay'], r['olay']))}</td>"
+    den = "".join(f"<tr><td>{('E-' + str(r['eski_id'])) if r.get('ithal') else r['id']}</td><td>{tarih_g(r['zaman'])}</td><td>{esc(OLAY_ADI.get(r['olay'], r['olay']))}</td>"
                   f"<td>{esc(r['personel_adi'] or '-')}</td><td class='h'>{r['hash']}</td></tr>" for r in d["denetim"])
+    it = d.get("ithal")
+    ithal_notu = (f"<p class='not'>Bu işlem {tarih_g(it['zaman'])} tarihinde programın önceki bir kayıt dosyasından "
+                  f"aktarılmıştır (eski işlem no {d.get('eski_no')}). E- ile başlayan denetim kayıtları o dosyadan birebir "
+                  f"alınmıştır; o dosyanın kendi zinciri aktarım sırasında "
+                  f"{'SAĞLAM' if it['zincir_saglam'] else 'BOZUK'} bulunmuş ve son özeti ({it['son_hash'][:16]}…) bu programın "
+                  f"zincirine yazılmıştır.</p>") if it else ""
     if d["durum"] == "onaylandi":
         durum = f"<b class='ok'>HASTA TARAFINDAN SMS KODUYLA ONAYLANDI</b> &middot; {tarih_g(d['onay_zamani'])}"
     elif d["durum"] == "iptal":
@@ -1128,7 +1267,7 @@ th{{background:#eee}} .h{{font-family:Consolas,monospace;font-size:10px;word-bre
 <div style="float:right"><button onclick="history.length>1?history.back():location.href='/'" style="padding:8px 14px">&larr; Programa dön</button>
 <button onclick="print()" style="padding:8px 14px">Yazdır</button></div>
 <h1>{esc(CFG.get('genel','eczane_adi'))}</h1><div>Veresiye İşlem Belgesi &middot; İşlem No: <b>{d['id']}</b> &middot; Belge tarihi: {tarih_g(simdi())}</div>
-{uyari}<h2>Özet</h2><table class="k">
+{uyari}{ithal_notu}<h2>Özet</h2><table class="k">
 <tr><td>Durum</td><td>{durum}</td></tr>
 <tr><td>Hasta</td><td>{esc(d['ad_soyad'])}</td></tr>
 <tr><td>Cep telefonu</td><td>{telefon_goster(d['telefon'])}</td></tr>
