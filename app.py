@@ -1223,6 +1223,15 @@ def api_islemler(ctx, con):
     elif durum in ("bekliyor", "iptal"):
         kosul.append("i.durum=?")
         par.append(durum)
+    # tarih aralığı (YYYY-AA-GG); tarihler yerel saatle kaydedildiği için ilk 10 karakter yerel gündür
+    alan = {"alim": "i.olusturma", "onay": "i.onay_zamani", "odeme": "i.odeme_zamani"}.get(ctx["q"].get("tarih_turu"), "i.olusturma")
+    for anahtar, isaret in (("bas", ">="), ("bit", "<=")):
+        t = (ctx["q"].get(anahtar) or "").strip()
+        if t:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", t):
+                raise ApiHata("Tarih geçersiz.")
+            kosul.append(f"{alan} IS NOT NULL AND substr({alan},1,10) {isaret} ?")
+            par.append(t)
     if ctx["q"].get("hasta_id"):
         kosul.append("i.hasta_id=?")
         par.append(int(ctx["q"]["hasta_id"]))

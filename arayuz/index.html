@@ -173,6 +173,19 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
         <option value="hepsi">Hepsi</option>
       </select>
     </div>
+    <div class="satir" style="margin-top:10px">
+      <select id="kTarihTuru" onchange="kayitlariGetir()" title="Hangi tarihe göre">
+        <option value="alim">Alım tarihi</option>
+        <option value="onay">Onay tarihi</option>
+        <option value="odeme">Borçtan düşülme tarihi</option>
+      </select>
+      <label>Başlangıç <input type="date" id="kBas" onchange="kayitlariGetir()"></label>
+      <label>Bitiş <input type="date" id="kBit" onchange="kayitlariGetir()"></label>
+      <button class="b" onclick="tarihKisa('bugun')">Bugün</button>
+      <button class="b" onclick="tarihKisa('hafta')">Son 7 gün</button>
+      <button class="b" onclick="tarihKisa('ay')">Bu ay</button>
+      <button class="b" onclick="tarihKisa('')">Tarihi temizle</button>
+    </div>
     <div id="kayitOzet" class="soluk" style="margin-top:8px"></div>
     <table style="margin-top:8px"><thead><tr><th>No</th><th>Tarih</th><th>Hasta</th><th>İlaçlar</th><th>Personel</th><th>Durum</th><th></th></tr></thead>
       <tbody id="kayitTablo"></tbody></table>
@@ -567,8 +580,20 @@ function durumEtiket(i) {
   if (i.odeme_zamani) return `<span class="etiket e-odendi">Borçtan düşüldü</span><div class="soluk">${tarih(i.odeme_zamani)} · ${esc(i.odeme_personel_adi)}</div>`;
   return `<span class="etiket e-acik">Açık borç</span><div class="soluk">Onay: ${tarih(i.onay_zamani)}</div>`;
 }
+function gunStr(d) { return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+function tarihKisa(t) {
+  const b = new Date();
+  if (!t) { $('kBas').value = $('kBit').value = ''; }
+  else {
+    const bas = new Date(b);
+    if (t === 'hafta') bas.setDate(b.getDate() - 6);
+    if (t === 'ay') bas.setDate(1);
+    $('kBas').value = gunStr(bas); $('kBit').value = gunStr(b);
+  }
+  kayitlariGetir();
+}
 async function kayitlariGetir() {
-  const l = await api(`/api/islemler?durum=${$('kDurum').value}&q=${encodeURIComponent($('kAra').value.trim())}`);
+  const l = await api(`/api/islemler?durum=${$('kDurum').value}&q=${encodeURIComponent($('kAra').value.trim())}&tarih_turu=${$('kTarihTuru').value}&bas=${$('kBas').value}&bit=${$('kBit').value}`);
   $('kayitOzet').textContent = `${l.length} kayıt` + (l.length === 300 ? ' (ilk 300 gösteriliyor)' : '');
   $('kayitTablo').innerHTML = l.map(i => `<tr>
     <td>${i.id}</td><td>${tarih(i.olusturma)}</td>
