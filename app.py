@@ -1402,7 +1402,7 @@ KOD_DURUM = {"aktif": "Geçerli", "kullanildi": "Kullanıldı (onay verildi)", "
 
 
 def belge_html(con, iid, notlar=False):
-    # Notlar eczane içindir: belge varsayılan olarak notsuz üretilir (hastaya verilebilir).
+    # Ödeme notları (kısmi / tamamı ödendi) eczane içindir: belgede varsayılan olarak gösterilmez.
     # notlar=True sadece eczanenin kendi ekranı için (/belge/<id>?notlar=1).
     d = api_islem_detay({}, con, iid)
     zincir = denetimi_dogrula(con)
@@ -1454,8 +1454,8 @@ def belge_html(con, iid, notlar=False):
     odeme = (f"{tarih_g(d['odeme_zamani'])} &middot; {esc(d['odeme_personel_adi'])}" + (f" &middot; Not: {esc(d['odeme_notu'])}" if notlar and d["odeme_notu"] else "")
              if d["odeme_zamani"] else "Henüz borçtan düşülmedi")
     nd = 'class="np" style="padding:8px 14px;border:1px solid #888;color:#111;text-decoration:none"'
-    not_dugme = (f'<a href="/belge/{d["id"]}" {nd}>Notları gizle</a>' if notlar
-                 else f'<a href="/belge/{d["id"]}?notlar=1" {nd}>Eczane notlarını göster</a>')
+    not_dugme = (f'<a href="/belge/{d["id"]}" {nd}>Ödeme notlarını gizle</a>' if notlar
+                 else f'<a href="/belge/{d["id"]}?notlar=1" {nd}>Ödeme notlarını göster</a>')
     return f"""<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Veresiye İşlem Belgesi #{d['id']}</title>
 <style>body{{font-family:Segoe UI,Arial,sans-serif;max-width:820px;margin:24px auto;padding:0 16px;color:#111;font-size:14px}}
 h1{{font-size:20px;margin:0 0 4px}} h2{{font-size:15px;margin:22px 0 6px;border-bottom:1px solid #999}}
@@ -1466,7 +1466,7 @@ th{{background:#eee}} .h{{font-family:Consolas,monospace;font-size:10px;word-bre
 <div style="float:right"><button onclick="history.length>1?history.back():location.href='/'" style="padding:8px 14px">&larr; Programa dön</button>
 {not_dugme}
 <button onclick="print()" style="padding:8px 14px">Yazdır</button></div>
-{"<div style='border:2px solid #b45309;color:#b45309;padding:8px;font-weight:700;margin:8px 0'>ECZANE İÇİ NOTLAR GÖSTERİLİYOR. Bu hâli hastaya vermeyin.</div>" if notlar else ""}
+{"<div style='border:2px solid #b45309;color:#b45309;padding:8px;font-weight:700;margin:8px 0'>ÖDEME NOTLARI GÖSTERİLİYOR (eczane içi). Bu hâli hastaya vermeyin.</div>" if notlar else ""}
 <h1>{esc(CFG.get('genel','eczane_adi'))}</h1><div>Veresiye İşlem Belgesi &middot; İşlem No: <b>{d['id']}</b> &middot; Belge tarihi: {tarih_g(simdi())}</div>
 {uyari}{ithal_notu}<h2>Özet</h2><table class="k">
 <tr><td>Durum</td><td>{durum}</td></tr>
@@ -1478,7 +1478,7 @@ th{{background:#eee}} .h{{font-family:Consolas,monospace;font-size:10px;word-bre
 <tr><td>Kodu sisteme giren personel</td><td>{esc(d['onaylayan_adi'] or '-')}</td></tr>
 <tr><td>Kısmi ödemeler</td><td>{kismi}</td></tr>
 <tr><td>Borçtan düşülme</td><td>{odeme}</td></tr>
-{f"<tr><td>Not (eczane içi)</td><td>{esc(d['notlar'])}</td></tr>" if notlar and d['notlar'] else ""}
+{f"<tr><td>Not</td><td>{esc(d['notlar'])}</td></tr>" if d['notlar'] else ""}
 </table>
 {hasta_gecmis}<h2>Alınan ilaçlar</h2><table><tr><th>#</th><th>İlaç</th><th>Barkod</th><th>Adet</th></tr>{kalem}</table>
 <h2>Gönderilen onay SMS'leri</h2><table><tr><th>Gönderim</th><th>Telefon</th><th>Sağlayıcı</th><th>Sağlayıcı mesaj no</th><th>Kod durumu</th><th>Telefona teslim</th></tr>{sms}</table>
