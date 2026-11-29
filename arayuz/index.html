@@ -58,6 +58,7 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
   <nav id="menu" class="gizli">
     <button data-sayfa="yeni" class="aktif">Yeni veresiye</button>
     <button data-sayfa="kayitlar">Kayıtlar</button>
+    <button data-sayfa="hastalar">Hastalar</button>
     <button data-sayfa="yonetim" id="menuYonetim" class="gizli">Yönetim</button>
   </nav>
   <div class="sag" id="kullaniciAlan"></div>
@@ -178,6 +179,18 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
   </div>
 </main>
 
+<!-- HASTALAR -->
+<main id="s-hastalar" class="gizli">
+  <div class="kart">
+    <div class="satir">
+      <input id="hlAra" placeholder="Hasta adı, telefon veya T.C. no" style="flex:1;min-width:260px" oninput="hlGecikmeli()">
+      <label><input type="checkbox" id="hlPasif" onchange="hastalariGetir()"> Pasif hastaları da göster</label>
+    </div>
+    <table style="margin-top:10px"><thead><tr><th>Hasta</th><th>Telefon</th><th>T.C. no</th><th>Veresiye</th><th>Durum</th><th></th></tr></thead>
+      <tbody id="hlTablo"></tbody></table>
+  </div>
+</main>
+
 <!-- YÖNETİM -->
 <main id="s-yonetim" class="gizli">
   <div class="kart">
@@ -242,7 +255,7 @@ const gizle = id => $(id).classList.add('gizli');
 const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
 const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
-const OLAY = {OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
+const OLAY = {HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
 
 async function api(yol, veri) {
   const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(veri)};
@@ -263,7 +276,7 @@ async function baslat() {
   DURUM = await api('/api/durum');
   $('baslik').textContent = DURUM.eczane_adi + ' · Veresiye Onay';
   $('testSerit').classList.toggle('gizli', !DURUM.test_modu);
-  ['kurulum','giris','s-yeni','s-kayitlar','s-yonetim'].forEach(gizle); gizle('menu');
+  ['kurulum','giris','s-yeni','s-kayitlar','s-hastalar','s-yonetim'].forEach(gizle); gizle('menu');
   $('kullaniciAlan').innerHTML = '';
   if (DURUM.kurulum_gerekli) { goster('kurulum'); $('kAd').focus(); eskiAra('eskiKurulumIc', true); return; }
   if (!DURUM.personel) {
@@ -279,9 +292,10 @@ async function baslat() {
 
 function sayfa(ad) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('aktif', b.dataset.sayfa === ad));
-  ['s-yeni','s-kayitlar','s-yonetim'].forEach(gizle); goster('s-' + ad);
+  ['s-yeni','s-kayitlar','s-hastalar','s-yonetim'].forEach(gizle); goster('s-' + ad);
   if (ad === 'yeni') { if (!HASTA) $('hAra').focus(); else odakBarkod(); }
   if (ad === 'kayitlar') kayitlariGetir();
+  if (ad === 'hastalar') hastalariGetir();
   if (ad === 'yonetim') { personelGetir(); gunDurum(); $('smsMod').textContent = DURUM.sms_saglayici; }
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => sayfa(b.dataset.sayfa));
@@ -319,6 +333,59 @@ async function geriDon() {
   catch (e) { alert(e.message); }
 }
 setInterval(() => { if (DURUM && DURUM.personel) gunDurum(); }, 60000);
+// ---------- hastalar (düzeltme / silme / pasife alma)
+let hlZaman, HL = [];
+function hlGecikmeli() { clearTimeout(hlZaman); hlZaman = setTimeout(hastalariGetir, 300); }
+async function hastalariGetir() {
+  const l = await api(`/api/hastalar?tum=1&q=${encodeURIComponent($('hlAra').value.trim())}`);
+  HL = $('hlPasif').checked ? l : l.filter(h => h.aktif);
+  $('hlTablo').innerHTML = HL.map((h, i) => `<tr style="${h.aktif ? '' : 'opacity:.6'}">
+    <td><b>${esc(h.ad_soyad)}</b></td><td>${esc(h.telefon_g)}</td><td>${esc(h.tc_kimlik || '-')}</td>
+    <td>${h.islem_sayisi} işlem${h.acik_borc ? ` · <span class="etiket e-acik">${h.acik_borc} açık</span>` : ''}</td>
+    <td>${h.aktif ? 'Aktif' : '<span class="etiket e-iptal">Pasif</span>'}</td>
+    <td style="white-space:nowrap"><button class="b" onclick="hastaDuzeltAc(${i})">Düzelt</button>
+      ${h.aktif ? (h.islem_sayisi ? `<button class="b tehlike" onclick="hastaPasif(${i})">Pasife al</button>` : `<button class="b tehlike" onclick="hastaSil(${i})">Sil</button>`)
+                : `<button class="b" onclick="hastaAktifEt(${i})">Aktif yap</button>`}</td></tr>`).join('')
+    || '<tr><td colspan="6" class="soluk">Hasta bulunamadı.</td></tr>';
+}
+async function hastaDuzeltAc(i) {
+  const h = HL[i];
+  const g = await api(`/api/hasta/${h.id}/gecmis`);
+  $('modalIc').innerHTML = `<div class="satir"><h2 style="margin:0">Hasta bilgisini düzelt</h2><span style="margin-left:auto"></span><button class="b" onclick="modalKapat()">Kapat</button></div>
+    <p class="soluk">Yaptığınız her düzeltme eski ve yeni değeriyle, adınızla ve sebebiyle kayda geçer, işlem belgesinde de görünür.</p>
+    <p><label>Ad soyad<br><input id="hdAd" style="width:100%" value="${esc(h.ad_soyad)}"></label></p>
+    <p><label>T.C. kimlik no<br><input id="hdTc" style="width:260px" inputmode="numeric" maxlength="11" value="${esc(h.tc_kimlik || '')}"></label></p>
+    <p><label><input type="checkbox" id="hdKim" ${h.kimlik_goruldu ? 'checked' : ''}> Kimliğine baktım, ad soyad doğru</label></p>
+    <p><label><input type="checkbox" id="hdAyd" ${h.aydinlatma_zamani ? 'checked' : ''}> Aydınlatma metni verildi / okundu</label></p>
+    <p class="soluk">Telefon numarası burada değişmez. Yeni veresiye ekranında hastayı seçip "Telefonu değiştir" deyin; yeni numaraya kod gider.</p>
+    <p><label>Düzeltme sebebi (zorunlu)<br><input id="hdSebep" style="width:100%" placeholder="ör. T.C. no yanlış girilmişti"></label></p>
+    <div class="satir"><button class="b birincil" onclick="hastaDuzeltKaydet(${h.id})">Kaydet</button></div>
+    <div id="hdMesaj"></div>
+    ${g.length ? `<h2 style="margin-top:16px">Bu hastanın geçmişi</h2><table>${g.map(x => `<tr><td style="white-space:nowrap">${tarih(x.zaman)}</td><td>${esc(OLAY[x.olay] || x.olay)}</td><td>${esc(x.personel_adi || '-')}</td><td class="soluk">${esc(x.veri.sebep || '')}</td></tr>`).join('')}</table>` : ''}`;
+  goster('modal'); $('hdTc').focus();
+}
+async function hastaDuzeltKaydet(id) {
+  try {
+    const r = await api(`/api/hasta/${id}/duzelt`, {ad_soyad: $('hdAd').value, tc_kimlik: $('hdTc').value, kimlik_goruldu: $('hdKim').checked, aydinlatma: $('hdAyd').checked, sebep: $('hdSebep').value});
+    if (!r.degisen) return mesaj('hdMesaj', 'bilgi', 'Hiçbir bilgi değişmedi.');
+    gizle('modal'); hastalariGetir();
+  } catch (e) { mesaj('hdMesaj', 'hata', e.message); }
+}
+async function hastaSil(i) {
+  const h = HL[i];
+  const sebep = prompt(`${h.ad_soyad} tamamen silinecek. Bu hastanın hiç veresiyesi olmadığı için silinebiliyor.\nSilme sebebi:`, '');
+  if (!sebep) return;
+  try { await api(`/api/hasta/${h.id}/sil`, {sebep}); hastalariGetir(); } catch (e) { alert(e.message); }
+}
+async function hastaPasif(i) {
+  const h = HL[i];
+  const sebep = prompt(`${h.ad_soyad} pasife alınacak. Veresiye kayıtları ispat için saklanır ama yeni veresiyede ve aramada görünmez.\nSebep:`, '');
+  if (!sebep) return;
+  try { await api(`/api/hasta/${h.id}/aktif`, {aktif: false, sebep}); hastalariGetir(); } catch (e) { alert(e.message); }
+}
+async function hastaAktifEt(i) {
+  try { await api(`/api/hasta/${HL[i].id}/aktif`, {aktif: true}); hastalariGetir(); } catch (e) { alert(e.message); }
+}
 let ESKI_LISTE = [];
 async function eskiAra(alan, kurulum) {
   $(alan).innerHTML = '<div class="soluk">Bilgisayarda eski kayıtlar aranıyor, biraz sürebilir…</div>';

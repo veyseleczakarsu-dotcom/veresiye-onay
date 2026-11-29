@@ -196,7 +196,7 @@ CREATE TABLE IF NOT EXISTS personel(
 CREATE TABLE IF NOT EXISTS hasta(
   id INTEGER PRIMARY KEY, ad_soyad TEXT NOT NULL, telefon TEXT NOT NULL UNIQUE,
   aydinlatma_zamani TEXT, olusturma TEXT NOT NULL, olusturan_id INTEGER REFERENCES personel(id),
-  tc_kimlik TEXT, kimlik_goruldu INTEGER NOT NULL DEFAULT 0);
+  tc_kimlik TEXT, kimlik_goruldu INTEGER NOT NULL DEFAULT 0, aktif INTEGER NOT NULL DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS ilac(barkod TEXT PRIMARY KEY, ad TEXT NOT NULL);
 
@@ -341,6 +341,7 @@ def db_hazirla(yedekle=True):
         _kolon_ekle(con, "otp", "teslim_zamani", "TEXT")
         _kolon_ekle(con, "islem", "ithal_id", "INTEGER")
         _kolon_ekle(con, "islem", "eski_no", "INTEGER")
+        _kolon_ekle(con, "hasta", "aktif", "INTEGER NOT NULL DEFAULT 1")
     con.executescript(SEMA)
     con.commit()
     con.close()
@@ -834,14 +835,107 @@ def api_ilac_kaydet(ctx, con):
 def api_hastalar(ctx, con):
     q = (ctx["q"].get("q") or "").strip()
     rakam = re.sub(r"\D", "", q)
+    tum = ctx["q"].get("tum") == "1"  # Hastalar ekranı pasifleri de görür
     sql = """SELECT h.*, (SELECT COUNT(*) FROM islem i WHERE i.hasta_id=h.id AND i.durum='onaylandi'
-             AND i.odeme_zamani IS NULL) AS acik_borc FROM hasta h"""
+             AND i.odeme_zamani IS NULL) AS acik_borc,
+             (SELECT COUNT(*) FROM islem i WHERE i.hasta_id=h.id) AS islem_sayisi FROM hasta h"""
+    aktif = "" if tum else " AND h.aktif=1"
+    sinir = 200 if tum else 30
     if q:
-        rows = con.execute(sql + " WHERE h.ad_soyad LIKE ? OR (?<>'' AND h.telefon LIKE ?) ORDER BY h.ad_soyad LIMIT 30",
-                           (f"%{q}%", rakam, f"%{rakam.lstrip('0')}%"))
+        rows = con.execute(sql + f" WHERE (h.ad_soyad LIKE ? OR (?<>'' AND h.telefon LIKE ?) OR h.tc_kimlik LIKE ?){aktif}"
+                           f" ORDER BY h.ad_soyad LIMIT {sinir}", (f"%{q}%", rakam, f"%{rakam.lstrip('0')}%", f"{q}%"))
     else:
-        rows = con.execute(sql + " ORDER BY h.id DESC LIMIT 30")
+        rows = con.execute(sql + f" WHERE 1=1{aktif} ORDER BY h.id DESC LIMIT {sinir}")
     return [dict(r, telefon_g=telefon_goster(r["telefon"])) for r in rows]
+
+
+@route("POST", r"/api/hasta/(\d+)/duzelt")
+def api_hasta_duzelt(ctx, con, hid):
+    """Hasta bilgisini düzeltir. Eski ve yeni değerler, yapan personel ve sebeple denetim kaydına yazılır.
+    Telefon burada değişmez (yeni numaraya kod gönderilerek değişir)."""
+    h = con.execute("SELECT * FROM hasta WHERE id=?", (int(hid),)).fetchone()
+    if not h:
+        raise ApiHata("Hasta bulunamadı.", 404)
+    v = ctx["veri"]
+    ad = " ".join((v.get("ad_soyad") or "").split())
+    if len(ad) < 3:
+        raise ApiHata("Hastanın adını ve soyadını girin.")
+    tc = re.sub(r"\D", "", v.get("tc_kimlik") or "") or None
+    if tc and not tc_dogru(tc):
+        raise ApiHata("T.C. kimlik numarası geçersiz. Rakamları kontrol edin ya da boş bırakın.")
+    kimlik = 1 if v.get("kimlik_goruldu") else 0
+    aydinlatma = h["aydinlatma_zamani"] or (simdi() if v.get("aydinlatma") else None)
+    if h["aydinlatma_zamani"] and not v.get("aydinlatma"):
+        aydinlatma = None
+    yeni = {"ad_soyad": ad, "tc_kimlik": tc, "kimlik_goruldu": kimlik, "aydinlatma_zamani": aydinlatma}
+    degisen = {k: {"eski": h[k], "yeni": yeni[k]} for k in yeni if (h[k] or None) != (yeni[k] or None)}
+    if not degisen:
+        return {"ok": True, "degisen": 0}
+    sebep = (v.get("sebep") or "").strip()
+    if not sebep:
+        raise ApiHata("Düzeltme sebebini yazın (ör. \"T.C. no yanlış girilmişti\").")
+    con.execute("UPDATE hasta SET ad_soyad=?, tc_kimlik=?, kimlik_goruldu=?, aydinlatma_zamani=? WHERE id=?",
+                (ad, tc, kimlik, aydinlatma, h["id"]))
+    denetime_yaz(con, ctx["personel"]["id"], "HASTA_DUZELTILDI", None,
+                 {"hasta_id": h["id"], "degisiklik": degisen, "sebep": sebep})
+    con.commit()
+    return {"ok": True, "degisen": len(degisen)}
+
+
+@route("POST", r"/api/hasta/(\d+)/sil")
+def api_hasta_sil(ctx, con, hid):
+    """Veresiye işlemi hiç olmayan hasta tamamen silinir. İşlemi olan hasta ispat için silinemez, pasife alınır."""
+    h = con.execute("SELECT * FROM hasta WHERE id=?", (int(hid),)).fetchone()
+    if not h:
+        raise ApiHata("Hasta bulunamadı.", 404)
+    sebep = (ctx["veri"].get("sebep") or "").strip()
+    if not sebep:
+        raise ApiHata("Silme sebebini yazın.")
+    n = con.execute("SELECT COUNT(*) FROM islem WHERE hasta_id=?", (h["id"],)).fetchone()[0]
+    if n:
+        raise ApiHata(f"Bu hastanın {n} veresiye işlemi var. İspat kayıtları korunmak zorunda olduğu için silinemez; "
+                      "bunun yerine \"Pasife al\" kullanın.")
+    con.execute("DELETE FROM tel_degisim WHERE hasta_id=?", (h["id"],))
+    con.execute("DELETE FROM hasta WHERE id=?", (h["id"],))
+    denetime_yaz(con, ctx["personel"]["id"], "HASTA_SILINDI", None,
+                 {"hasta_id": h["id"], "ad_soyad": h["ad_soyad"], "sebep": sebep})
+    con.commit()
+    return {"ok": True}
+
+
+@route("POST", r"/api/hasta/(\d+)/aktif")
+def api_hasta_aktif(ctx, con, hid):
+    h = con.execute("SELECT * FROM hasta WHERE id=?", (int(hid),)).fetchone()
+    if not h:
+        raise ApiHata("Hasta bulunamadı.", 404)
+    aktif = 1 if ctx["veri"].get("aktif") else 0
+    sebep = (ctx["veri"].get("sebep") or "").strip()
+    if not aktif and not sebep:
+        raise ApiHata("Pasife alma sebebini yazın.")
+    con.execute("UPDATE hasta SET aktif=? WHERE id=?", (aktif, h["id"]))
+    denetime_yaz(con, ctx["personel"]["id"], "HASTA_AKTIF" if aktif else "HASTA_PASIF", None,
+                 {"hasta_id": h["id"], "sebep": sebep})
+    con.commit()
+    return {"ok": True}
+
+
+@route("GET", r"/api/hasta/(\d+)/gecmis")
+def api_hasta_gecmis(ctx, con, hid):
+    return _hasta_gecmisi(con, int(hid))
+
+
+def _hasta_gecmisi(con, hid):
+    sonuc = []
+    for r in con.execute("SELECT d.*, p.ad AS personel_adi FROM denetim d LEFT JOIN personel p ON p.id=d.personel_id "
+                         "WHERE d.olay IN ('HASTA_EKLENDI','HASTA_DUZELTILDI','TELEFON_DEGISTI','HASTA_PASIF','HASTA_AKTIF') "
+                         "ORDER BY d.id"):
+        try:
+            v = json.loads(r["veri"])
+        except ValueError:
+            continue
+        if v.get("hasta_id") == hid:
+            sonuc.append({"zaman": r["zaman"], "olay": r["olay"], "personel_adi": r["personel_adi"], "veri": v})
+    return sonuc
 
 
 @route("POST", "/api/hastalar")
@@ -987,6 +1081,8 @@ def api_islem_ac(ctx, con):
     hasta = con.execute("SELECT * FROM hasta WHERE id=?", (int(v.get("hasta_id") or 0),)).fetchone()
     if not hasta:
         raise ApiHata("Önce hastayı seçin.")
+    if not hasta["aktif"]:
+        raise ApiHata("Bu hasta pasife alınmış. Hastalar ekranından tekrar aktif yapabilirsiniz.")
     kalemler = []
     for k in v.get("kalemler") or []:
         ad = (k.get("ilac_adi") or "").strip()
@@ -1223,7 +1319,9 @@ OLAY_ADI = {
     "ISLEM_IPTAL": "İşlem iptal edildi", "BORCTAN_DUSULDU": "Borçtan düşüldü",
     "BORCTAN_DUSME_GERI_ALINDI": "Borçtan düşme geri alındı", "SMS_TESLIM_RAPORU": "SMS firmasından teslim raporu alındı",
     "SAAT_GERIYE_ALINMIS": "UYARI: Bilgisayar saati geriye alınmış", "ESKI_KAYITLAR_ALINDI": "Eski kayıtlar içeri alındı",
-    "GUNCELLEME": "Program güncellendi", "KAYIT_BIRLESTIRILDI": "Başka kayıt dosyası eklendi", "SURUM_GERI_ALINDI": "Önceki sürüme dönüldü",
+    "GUNCELLEME": "Program güncellendi", "KAYIT_BIRLESTIRILDI": "Başka kayıt dosyası eklendi",
+    "HASTA_DUZELTILDI": "Hasta bilgisi düzeltildi", "HASTA_SILINDI": "Hasta silindi",
+    "HASTA_PASIF": "Hasta pasife alındı", "HASTA_AKTIF": "Hasta aktif yapıldı", "SURUM_GERI_ALINDI": "Önceki sürüme dönüldü",
 }
 
 
@@ -1251,6 +1349,25 @@ def belge_html(con, iid):
                   f"alınmıştır; o dosyanın kendi zinciri aktarım sırasında "
                   f"{'SAĞLAM' if it['zincir_saglam'] else 'BOZUK'} bulunmuş ve son özeti ({it['son_hash'][:16]}…) bu programın "
                   f"zincirine yazılmıştır.</p>") if it else ""
+    ALAN = {"ad_soyad": "Ad soyad", "tc_kimlik": "T.C. kimlik no", "kimlik_goruldu": "Kimlik görüldü",
+            "aydinlatma_zamani": "Aydınlatma"}
+    gecmis = [g for g in _hasta_gecmisi(con, d["hasta_id"]) if g["olay"] in ("HASTA_DUZELTILDI", "TELEFON_DEGISTI")]
+    satirlar = []
+    for g in gecmis:
+        if g["olay"] == "TELEFON_DEGISTI":
+            ne = f"Telefon: {telefon_goster(g['veri'].get('eski'))} → {telefon_goster(g['veri'].get('yeni'))} (yeni numaraya kod ile doğrulandı)"
+        else:
+            def deger(k, x):
+                if k == "kimlik_goruldu":
+                    return "Evet" if x else "Hayır"
+                if k == "aydinlatma_zamani":
+                    return "Verildi" if x else "Verilmedi"
+                return esc(x or "-")
+            ne = "; ".join(f"{ALAN.get(k, k)}: {deger(k, x.get('eski'))} → {deger(k, x.get('yeni'))}"
+                           for k, x in g["veri"].get("degisiklik", {}).items()) + f" · Sebep: {esc(g['veri'].get('sebep'))}"
+        satirlar.append(f"<tr><td>{tarih_g(g['zaman'])}</td><td>{esc(g['personel_adi'] or '-')}</td><td>{ne}</td></tr>")
+    hasta_gecmis = ("<h2>Hasta bilgisinde yapılan düzeltmeler</h2><table><tr><th>Zaman</th><th>Personel</th><th>Değişiklik</th></tr>"
+                    + "".join(satirlar) + "</table>") if satirlar else ""
     if d["durum"] == "onaylandi":
         durum = f"<b class='ok'>HASTA TARAFINDAN SMS KODUYLA ONAYLANDI</b> &middot; {tarih_g(d['onay_zamani'])}"
     elif d["durum"] == "iptal":
@@ -1280,7 +1397,7 @@ th{{background:#eee}} .h{{font-family:Consolas,monospace;font-size:10px;word-bre
 <tr><td>Borçtan düşülme</td><td>{odeme}</td></tr>
 {f"<tr><td>Not</td><td>{esc(d['notlar'])}</td></tr>" if d['notlar'] else ""}
 </table>
-<h2>Alınan ilaçlar</h2><table><tr><th>#</th><th>İlaç</th><th>Barkod</th><th>Adet</th></tr>{kalem}</table>
+{hasta_gecmis}<h2>Alınan ilaçlar</h2><table><tr><th>#</th><th>İlaç</th><th>Barkod</th><th>Adet</th></tr>{kalem}</table>
 <h2>Gönderilen onay SMS'leri</h2><table><tr><th>Gönderim</th><th>Telefon</th><th>Sağlayıcı</th><th>Sağlayıcı mesaj no</th><th>Kod durumu</th><th>Telefona teslim</th></tr>{sms}</table>
 <p style="font-size:12px">SMS metni: {esc(d['sms'][-1]['mesaj']) if d['sms'] else '-'}</p>
 <h2>Denetim kayıtları (değiştirilemez zincir)</h2><table><tr><th>No</th><th>Zaman</th><th>Olay</th><th>Personel</th><th>Kayıt özeti (SHA-256)</th></tr>{den}</table>
