@@ -1,0 +1,24 @@
+KİŞİSEL VERİLERİN İŞLENMESİNE İLİŞKİN AYDINLATMA METNİ (TASLAK)
+(Bu bir örnek taslaktır. Kullanmadan önce bir hukukçuya kontrol ettirin ve köşeli parantezleri doldurun.)
+
+Veri sorumlusu: [Eczane adı], [adres], [eczacının adı soyadı]
+
+Veresiye (sonradan ödemeli) ilaç alımlarınızı kayıt altına almak ve alacağımızı takip edebilmek amacıyla
+adınız soyadınız, cep telefonu numaranız, veresiye aldığınız ilaçların adları ve adetleri, alım ve ödeme tarihleri
+ile cep telefonunuza gönderilen onay kodunun gönderim ve doğrulama kayıtları elektronik ortamda işlenmektedir.
+
+Bu veriler; 6698 sayılı KVKK'nın 5. maddesindeki "bir sözleşmenin kurulması veya ifasıyla doğrudan ilgili olması",
+"bir hakkın tesisi, kullanılması veya korunması için veri işlemenin zorunlu olması" ve "meşru menfaat" hukuki
+sebeplerine, sağlık verileri bakımından ise 6. maddedeki şartlara dayanılarak işlenir. [Hukukçu kontrol etmeli]
+
+Onay kodu, SMS hizmeti aldığımız [SMS firması adı] aracılığıyla gönderilir; bu amaçla telefon numaranız ve
+mesaj metni bu firmaya aktarılır. Verileriniz bunun dışında, yasal zorunluluklar ve hukuki uyuşmazlıklar hariç,
+üçüncü kişilerle paylaşılmaz.
+
+Verileriniz borcunuz kapandıktan sonra [süre, ör. 10 yıl: genel zamanaşımı] süreyle saklanır ve sonra silinir.
+
+KVKK 11. madde kapsamındaki haklarınız (bilgi talep etme, düzeltme, silme vb.) için eczanemize yazılı olarak
+başvurabilirsiniz.
+
+Okudum, bilgilendirildim.
+Ad Soyad: ____________________   Tarih: ___________   İmza: ___________

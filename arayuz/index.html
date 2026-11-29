@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Veresiye Onay</title>
+<style>
+:root{--bg:#f4f6f8;--kart:#fff;--yazi:#1b2330;--soluk:#667085;--cizgi:#d9dee5;--ana:#0f6e56;--ana2:#0b5643;--uyari:#b54708;--hata:#b42318;--ok:#067647;--mavi:#175cd3}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--yazi);font:15px/1.45 "Segoe UI",system-ui,Arial,sans-serif}
+header{background:var(--ana);color:#fff;padding:10px 18px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header h1{font-size:18px;margin:0;font-weight:600}
+header .sag{margin-left:auto;display:flex;gap:10px;align-items:center}
+nav{display:flex;gap:4px}
+nav button{background:transparent;color:#d8f3ea;border:0;padding:8px 14px;border-radius:6px;font-size:15px;cursor:pointer}
+nav button.aktif{background:#ffffff26;color:#fff;font-weight:600}
+main{max-width:1100px;margin:18px auto;padding:0 16px}
+.kart{background:var(--kart);border:1px solid var(--cizgi);border-radius:10px;padding:16px 18px;margin-bottom:16px}
+.kart h2{font-size:16px;margin:0 0 12px;display:flex;align-items:center;gap:8px}
+.adim{background:var(--ana);color:#fff;border-radius:50%;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;font-size:13px}
+input,select,textarea{font:inherit;padding:8px 10px;border:1px solid var(--cizgi);border-radius:6px;background:#fff;color:inherit}
+input:focus,select:focus{outline:2px solid #0f6e5655;border-color:var(--ana)}
+button.b{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid var(--cizgi);background:#fff;cursor:pointer}
+button.b:hover{background:#f0f2f5}
+a.b{display:inline-block;padding:8px 14px;border:1px solid var(--cizgi);border-radius:6px;background:#fff;color:inherit;text-decoration:none}
+button.birincil{background:var(--ana);border-color:var(--ana);color:#fff;font-weight:600}
+button.birincil:hover{background:var(--ana2)}
+button.tehlike{color:var(--hata);border-color:#f3b8b2}
+button:disabled{opacity:.5;cursor:not-allowed}
+.satir{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.buyuk{font-size:20px;padding:10px 12px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--cizgi);vertical-align:top}
+th{font-size:13px;color:var(--soluk);font-weight:600}
+.soluk{color:var(--soluk);font-size:13px}
+.etiket{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
+.e-acik{background:#fef0c7;color:#93370d}.e-odendi{background:#dcfae6;color:#085d3a}.e-bekliyor{background:#e0eaff;color:#1849a9}.e-iptal{background:#f2f4f7;color:#475467}
+.mesaj{padding:10px 12px;border-radius:8px;margin:10px 0}
+.m-hata{background:#fee4e2;color:#912018}.m-ok{background:#dcfae6;color:#085d3a}.m-bilgi{background:#eff4ff;color:#1849a9}.m-uyari{background:#fef0c7;color:#93370d}
+.liste-sec div{padding:8px 10px;border:1px solid var(--cizgi);border-radius:6px;margin-top:6px;cursor:pointer;background:#fff}
+.liste-sec div:hover{border-color:var(--ana);background:#f0faf6}
+.secili{border:2px solid var(--ana);background:#f0faf6;border-radius:8px;padding:10px 12px}
+.kod{font-size:30px;letter-spacing:8px;width:230px;text-align:center;font-family:Consolas,monospace}
+.testkod{font-family:Consolas,monospace;font-size:22px;letter-spacing:4px;font-weight:700}
+.gizli{display:none!important}
+.ortala{max-width:380px;margin:60px auto}
+.modal{position:fixed;inset:0;background:#0006;display:flex;align-items:flex-start;justify-content:center;padding:30px 12px;overflow:auto;z-index:9}
+.modal .kart{max-width:860px;width:100%}
+.h{font-family:Consolas,monospace;font-size:11px;word-break:break-all;color:var(--soluk)}
+.test-serit{background:#fef0c7;color:#93370d;text-align:center;padding:6px;font-weight:600;font-size:13px}
+</style>
+</head>
+<body>
+<div id="testSerit" class="test-serit gizli">TEST MODU: SMS gerçekten gönderilmiyor, kod ekranda gösteriliyor. Gerçek kullanım için ayarlar.ini dosyasında SMS sağlayıcısını ayarlayın.</div>
+<div id="gunSerit" class="gizli" style="background:#dcfae6;color:#085d3a;text-align:center;padding:8px;font-weight:600;font-size:14px"></div>
+<header>
+  <h1 id="baslik">Veresiye Onay</h1>
+  <nav id="menu" class="gizli">
+    <button data-sayfa="yeni" class="aktif">Yeni veresiye</button>
+    <button data-sayfa="kayitlar">Kayıtlar</button>
+    <button data-sayfa="yonetim" id="menuYonetim" class="gizli">Yönetim</button>
+  </nav>
+  <div class="sag" id="kullaniciAlan"></div>
+</header>
+
+<!-- İLK KURULUM -->
+<main id="kurulum" class="gizli">
+<div class="kart" id="eskiKurulum" style="max-width:640px;margin:30px auto 0"><h2>Daha önce kullandıysanız</h2>
+  <div id="eskiKurulumIc" class="soluk">Bilgisayarda eski kayıtlar aranıyor…</div></div>
+<div class="kart ortala" style="margin-top:16px">
+  <h2>İlk kurulum</h2>
+  <p class="soluk">Programı ilk kez açıyorsunuz. Yönetici (eczacı) hesabını oluşturun.</p>
+  <p><input id="kAd" placeholder="Adınız soyadınız" style="width:100%"></p>
+  <p><input id="kPin" type="password" inputmode="numeric" placeholder="Şifre (4-8 rakam)" style="width:100%"></p>
+  <p><input id="kPin2" type="password" inputmode="numeric" placeholder="Şifre tekrar" style="width:100%"></p>
+  <div id="kMesaj"></div>
+  <button class="b birincil" onclick="kurulumYap()">Oluştur ve giriş yap</button>
+</div></main>
+
+<!-- GİRİŞ -->
+<main id="giris" class="gizli"><div class="kart ortala">
+  <h2>Personel girişi</h2>
+  <p><select id="gPersonel" style="width:100%"></select></p>
+  <p><input id="gPin" type="password" inputmode="numeric" placeholder="Şifre" style="width:100%" onkeydown="if(event.key==='Enter')girisYap()"></p>
+  <div id="gMesaj"></div>
+  <button class="b birincil" onclick="girisYap()">Giriş</button>
+</div></main>
+
+<!-- YENİ VERESİYE -->
+<main id="s-yeni" class="gizli">
+  <div class="kart">
+    <h2><span class="adim">1</span> Hasta</h2>
+    <div id="hastaSecili" class="secili gizli"></div>
+    <div id="hastaAra">
+      <div class="satir">
+        <input id="hAra" placeholder="Ad soyad veya telefon ile ara" style="flex:1;min-width:240px" oninput="hastaAraGecikmeli()">
+        <button class="b" onclick="yeniHastaGoster()">+ Yeni hasta</button>
+      </div>
+      <div id="hSonuc" class="liste-sec"></div>
+      <div id="yeniHasta" class="gizli" style="margin-top:12px">
+        <div class="satir">
+          <input id="yhAd" placeholder="Ad soyad" style="flex:1;min-width:200px">
+          <input id="yhTel" placeholder="Cep telefonu 05XX..." style="width:200px" inputmode="tel">
+        </div>
+        <div class="satir" style="margin-top:8px">
+          <input id="yhTc" placeholder="T.C. kimlik no (isteğe bağlı)" style="width:240px" inputmode="numeric" maxlength="11">
+          <label><input type="checkbox" id="yhKim"> Kimliğine baktım, ad soyad doğru</label>
+        </div>
+        <label style="display:block;margin:10px 0"><input type="checkbox" id="yhAyd"> Hastaya kişisel verilerin işlenmesi hakkında aydınlatma metni verildi / okundu</label>
+        <button class="b birincil" onclick="hastaKaydet()">Hastayı kaydet</button>
+        <div id="yhMesaj"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="kart">
+    <h2><span class="adim">2</span> İlaçlar</h2>
+    <div class="satir">
+      <input id="barkod" class="buyuk" placeholder="Barkodu okutun" style="flex:1;min-width:260px" autocomplete="off"
+             onkeydown="if(event.key==='Enter'){event.preventDefault();barkodOkut()}">
+      <button class="b" onclick="elleEkleGoster()">Barkodsuz ekle</button>
+    </div>
+    <div id="bilinmeyen" class="mesaj m-uyari gizli">
+      <div>Bu barkod daha önce kaydedilmemiş: <b id="bilBarkod"></b>. İlaç adını bir kez yazın, sonra otomatik tanınır.</div>
+      <div class="satir" style="margin-top:8px">
+        <input id="bilAd" placeholder="İlaç adı" style="flex:1" onkeydown="if(event.key==='Enter')bilinmeyenKaydet()">
+        <button class="b birincil" onclick="bilinmeyenKaydet()">Kaydet ve ekle</button>
+        <button class="b" onclick="gizle('bilinmeyen');odakBarkod()">Vazgeç</button>
+      </div>
+    </div>
+    <div id="elle" class="mesaj m-bilgi gizli">
+      <div class="satir">
+        <input id="elleAd" placeholder="İlaç adı" style="flex:1" onkeydown="if(event.key==='Enter')elleEkle()">
+        <button class="b birincil" onclick="elleEkle()">Ekle</button>
+        <button class="b" onclick="gizle('elle');odakBarkod()">Vazgeç</button>
+      </div>
+    </div>
+    <table style="margin-top:10px"><thead><tr><th>İlaç</th><th>Barkod</th><th style="width:120px">Adet</th><th style="width:60px"></th></tr></thead>
+      <tbody id="kalemler"><tr><td colspan="4" class="soluk">Henüz ilaç okutulmadı.</td></tr></tbody></table>
+    <p><input id="notlar" placeholder="Not (isteğe bağlı, ör. reçete no)" style="width:100%"></p>
+  </div>
+
+  <div class="kart">
+    <h2><span class="adim">3</span> Hasta onayı (SMS kodu)</h2>
+    <div id="onayBaslat">
+      <p class="soluk">Hastanın telefonuna tek kullanımlık kod gider. Hasta kodu size söyler, siz aşağıya yazarsınız.</p>
+      <button class="b birincil buyuk" id="smsBtn" onclick="islemAc()">Hastaya SMS kodu gönder</button>
+    </div>
+    <div id="onayKod" class="gizli">
+      <div id="smsBilgi" class="mesaj m-bilgi"></div>
+      <div class="satir">
+        <input id="kod" class="kod" maxlength="6" inputmode="numeric" placeholder="______" onkeydown="if(event.key==='Enter')kodOnayla()">
+        <button class="b birincil buyuk" onclick="kodOnayla()">Onayla</button>
+        <button class="b" id="tekrarBtn" onclick="kodTekrar()">Kodu tekrar gönder</button>
+        <button class="b tehlike" onclick="islemIptal()">İşlemi iptal et</button>
+      </div>
+    </div>
+    <div id="onayMesaj"></div>
+  </div>
+</main>
+
+<!-- KAYITLAR -->
+<main id="s-kayitlar" class="gizli">
+  <div class="kart">
+    <div class="satir">
+      <input id="kAra" placeholder="Hasta adı, telefon, ilaç, barkod veya işlem no" style="flex:1;min-width:260px" oninput="kayitGecikmeli()">
+      <select id="kDurum" onchange="kayitlariGetir()">
+        <option value="acik">Açık borçlar</option>
+        <option value="odendi">Borçtan düşülenler</option>
+        <option value="bekliyor">Onay bekleyenler</option>
+        <option value="iptal">İptal edilenler</option>
+        <option value="hepsi">Hepsi</option>
+      </select>
+    </div>
+    <div id="kayitOzet" class="soluk" style="margin-top:8px"></div>
+    <table style="margin-top:8px"><thead><tr><th>No</th><th>Tarih</th><th>Hasta</th><th>İlaçlar</th><th>Personel</th><th>Durum</th><th></th></tr></thead>
+      <tbody id="kayitTablo"></tbody></table>
+  </div>
+</main>
+
+<!-- YÖNETİM -->
+<main id="s-yonetim" class="gizli">
+  <div class="kart">
+    <h2>Personel</h2>
+    <table><thead><tr><th>Ad</th><th>Yetki</th><th>Durum</th><th></th></tr></thead><tbody id="pTablo"></tbody></table>
+    <div class="satir" style="margin-top:12px">
+      <input id="pAd" placeholder="Personel adı">
+      <input id="pPin" type="password" inputmode="numeric" placeholder="Şifre (4-8 rakam)">
+      <label><input type="checkbox" id="pYon"> Yönetici</label>
+      <button class="b birincil" onclick="personelEkle()">Personel ekle</button>
+    </div>
+    <div id="pMesaj"></div>
+  </div>
+  <div class="kart">
+    <h2>Yedek</h2>
+    <p class="soluk">Program her açılışta ve açıkken birkaç saatte bir <code>yedekler</code> klasörüne kendiliğinden yedek alır. Bilgisayar bozulursa diye haftada bir buradan yedeği indirip USB belleğe ya da e-postanıza kopyalayın.</p>
+    <a class="b" href="/api/yedek" style="text-decoration:none;color:inherit;display:inline-block">Yedeği indir</a>
+  </div>
+  <div class="kart">
+    <h2>Program sürümü ve güncelleme</h2>
+    <p>Şu anki sürüm: <b id="gSurum"></b></p>
+    <div id="gDurum" class="soluk"></div>
+    <div class="satir" style="margin-top:10px">
+      <button class="b" onclick="gunKontrol()">Güncellemeye şimdi bak</button>
+      <button class="b tehlike gizli" id="geriDonBtn" onclick="geriDon()">Önceki sürüme dön</button>
+    </div>
+    <p class="soluk" style="margin-top:8px">Program açılışta ve birkaç saatte bir kendiliğinden yeni sürüme bakar. Yeni sürüm indirilip doğrulanır, kayıtlarınıza dokunulmaz.
+    Yeni sürüm açılamazsa program kendiliğinden eski sürüme döner.</p>
+  </div>
+  <div class="kart">
+    <h2>Eski kayıtları bul</h2>
+    <p class="soluk">Programı daha önce başka bir klasörden kullandıysanız oradaki kayıtları bulup buraya alır. Eski dosya silinmez, sadece kopyalanır.</p>
+    <button class="b" onclick="eskiAra('eskiYonetim')">Bilgisayarda ara</button>
+    <div id="eskiYonetim" style="margin-top:8px"></div>
+  </div>
+  <div class="kart">
+    <h2>Kayıt bütünlüğü</h2>
+    <p class="soluk">Tüm denetim kayıtlarının sonradan değiştirilip değiştirilmediğini kontrol eder.</p>
+    <button class="b" onclick="zincirKontrol()">Şimdi kontrol et</button>
+    <div id="zMesaj"></div>
+  </div>
+  <div class="kart">
+    <h2>SMS deneme</h2>
+    <p class="soluk">Şu anki SMS modu: <b id="smsMod"></b>. Ayarlar <code>ayarlar.ini</code> dosyasındadır.</p>
+    <div class="satir"><input id="stTel" placeholder="Deneme için cep telefonu"><button class="b" onclick="smsTest()">Deneme SMS'i gönder</button></div>
+    <div id="stMesaj"></div>
+  </div>
+  <div class="kart">
+    <h2>Son denetim kayıtları</h2>
+    <button class="b" onclick="denetimGetir()">Göster</button>
+    <table style="margin-top:8px"><tbody id="dTablo"></tbody></table>
+  </div>
+</main>
+
+<div id="modal" class="modal gizli" onclick="if(event.target===this)modalKapat()"><div class="kart" id="modalIc"></div></div>
+
+<script>
+let DURUM = null, HASTA = null, KALEMLER = [], ISLEM_ID = null, BILINMEYEN = null;
+const $ = id => document.getElementById(id);
+const goster = id => $(id).classList.remove('gizli');
+const gizle = id => $(id).classList.add('gizli');
+const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
+const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
+const OLAY = {SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
+
+async function api(yol, veri) {
+  const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(veri)};
+  const r = await fetch(yol, opt);
+  const j = await r.json().catch(() => ({hata: 'Sunucu yanıt vermedi'}));
+  if (r.status === 401 && DURUM && DURUM.personel && yol !== '/api/giris') { baslat(); }
+  if (!r.ok) throw new Error(j.hata || 'Hata');
+  return j;
+}
+
+async function baslat() {
+  DURUM = await api('/api/durum');
+  $('baslik').textContent = DURUM.eczane_adi + ' · Veresiye Onay';
+  $('testSerit').classList.toggle('gizli', !DURUM.test_modu);
+  ['kurulum','giris','s-yeni','s-kayitlar','s-yonetim'].forEach(gizle); gizle('menu');
+  $('kullaniciAlan').innerHTML = '';
+  if (DURUM.kurulum_gerekli) { goster('kurulum'); $('kAd').focus(); eskiAra('eskiKurulumIc', true); return; }
+  if (!DURUM.personel) {
+    $('gPersonel').innerHTML = DURUM.personeller.map(p => `<option value="${p.id}">${esc(p.ad)}</option>`).join('');
+    goster('giris'); $('gPin').value=''; $('gPin').focus(); return;
+  }
+  goster('menu');
+  $('menuYonetim').classList.toggle('gizli', !DURUM.personel.yonetici);
+  $('kullaniciAlan').innerHTML = `<span>${esc(DURUM.personel.ad)}</span><button class="b" onclick="sifremiDegistir()">Şifrem</button><button class="b" onclick="cikis()">Çıkış</button>`;
+  sayfa('yeni');
+  gunDurum();
+}
+
+function sayfa(ad) {
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('aktif', b.dataset.sayfa === ad));
+  ['s-yeni','s-kayitlar','s-yonetim'].forEach(gizle); goster('s-' + ad);
+  if (ad === 'yeni') { if (!HASTA) $('hAra').focus(); else odakBarkod(); }
+  if (ad === 'kayitlar') kayitlariGetir();
+  if (ad === 'yonetim') { personelGetir(); gunDurum(); $('smsMod').textContent = DURUM.sms_saglayici; }
+}
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => sayfa(b.dataset.sayfa));
+
+async function gunDurum() {
+  try {
+    const g = await api('/api/guncelleme');
+    $('gSurum').textContent = g.surum;
+    $('gDurum').textContent = (g.geri_alindi ? 'Not: ' + g.geri_alindi + ' Önceki sürüme dönüldü. ' : '') + (g.mesaj || '');
+    $('geriDonBtn').classList.toggle('gizli', !(g.exe && g.eski_var));
+    const serit = $('gunSerit');
+    if (g.durum === 'hazir') {
+      serit.innerHTML = `Programın yeni sürümü (${esc(g.yeni_surum)}) hazır. <button class="b" style="margin-left:8px" onclick="yenidenBaslat()">Şimdi yeniden başlat</button> <span style="font-weight:400">ya da program bir sonraki açılışta güncellenir.</span>`;
+      serit.classList.remove('gizli');
+    } else if (g.geri_alindi) {
+      serit.style.background = '#fef0c7'; serit.style.color = '#93370d';
+      serit.textContent = 'Yeni sürüm bu bilgisayarda açılamadı, program önceki sürümle çalışıyor. Kayıtlarınız etkilenmedi.';
+      serit.classList.remove('gizli');
+    } else serit.classList.add('gizli');
+  } catch (e) {}
+}
+async function gunKontrol() {
+  $('gDurum').textContent = 'Bakılıyor…';
+  try { const g = await api('/api/guncelleme/kontrol', {}); $('gDurum').textContent = g.mesaj; gunDurum(); }
+  catch (e) { $('gDurum').textContent = e.message; }
+}
+async function yenidenBaslat() {
+  if (ISLEM_ID) return alert('Önce yarım kalan veresiye işlemini bitirin.');
+  try { await api('/api/guncelleme/yeniden_baslat', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Program yeni sürümle yeniden açılıyor…</p>'; }
+  catch (e) { alert(e.message); }
+}
+async function geriDon() {
+  if (!confirm('Programın önceki sürümüne dönülsün mü? Kayıtlarınız etkilenmez.')) return;
+  try { await api('/api/guncelleme/geri_don', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Önceki sürüm açılıyor…</p>'; }
+  catch (e) { alert(e.message); }
+}
+setInterval(() => { if (DURUM && DURUM.personel) gunDurum(); }, 5 * 60000);
+let ESKI_LISTE = [];
+async function eskiAra(alan, kurulum) {
+  $(alan).innerHTML = '<div class="soluk">Bilgisayarda eski kayıtlar aranıyor, biraz sürebilir…</div>';
+  try {
+    const r = await api('/api/eski_kayitlar');
+    ESKI_LISTE = r.bulunan;
+    if (!r.bulunan.length) {
+      if (kurulum) gizle('eskiKurulum');
+      else $(alan).innerHTML = '<div class="mesaj m-bilgi">Başka kayıt dosyası bulunamadı.</div>';
+      return;
+    }
+    if (kurulum) goster('eskiKurulum');
+    $(alan).innerHTML = (kurulum ? '<p>Bilgisayarınızda programın eski kayıtları bulundu. Bunlarla devam etmek için seçin; eski şifrenizle giriş yaparsınız.</p>' : '')
+      + (r.iceri_alinabilir ? '' : '<div class="mesaj m-uyari">Bu programda zaten veresiye işlemi olduğu için eski kayıtlar üzerine alınamaz.</div>')
+      + r.bulunan.map((b, i) => `<div class="mesaj m-bilgi"><b>${b.hasta} hasta, ${b.islem} işlem</b> · son kayıt ${tarih(b.son_kayit)}
+        <div class="soluk">Hastalar: ${esc(b.ornek_hastalar.join(', '))}${b.hasta > 5 ? '…' : ''}</div>
+        <div class="soluk" style="word-break:break-all">${esc(b.yol)}</div>
+        ${r.iceri_alinabilir ? `<button class="b birincil" style="margin-top:6px" onclick="eskiAl(ESKI_LISTE[${i}].yol, '${alan}')">Bu kayıtları kullan</button>` : ''}</div>`).join('');
+  } catch (e) { mesaj(alan, 'hata', e.message); }
+}
+async function eskiAl(yol, alan) {
+  try {
+    const r = await api('/api/eski_kayit_al', {yol});
+    alert(`Kayıtlar alındı: ${r.ozet.hasta} hasta, ${r.ozet.islem} işlem. Eski şifrenizle giriş yapın.` + (r.ayar_alindi ? ' SMS ayarları da alındı; programı kapatıp açın.' : ''));
+    location.reload();
+  } catch (e) { mesaj(alan, 'hata', e.message); }
+}
+async function kurulumYap() {
+  if ($('kPin').value !== $('kPin2').value) return mesaj('kMesaj','hata','Şifreler aynı değil.');
+  try { await api('/api/kurulum', {ad: $('kAd').value, pin: $('kPin').value}); baslat(); }
+  catch (e) { mesaj('kMesaj','hata',e.message); }
+}
+async function girisYap() {
+  try { await api('/api/giris', {personel_id: $('gPersonel').value, pin: $('gPin').value}); mesaj('gMesaj'); baslat(); }
+  catch (e) { mesaj('gMesaj','hata',e.message); }
+}
+async function cikis() { await api('/api/cikis', {}); yeniIslem(); baslat(); }
+
+// ---------- hasta
+let aramaZaman, HASTA_SONUC = [];
+function hastaAraGecikmeli() { clearTimeout(aramaZaman); aramaZaman = setTimeout(hastaAra, 250); }
+async function hastaAra() {
+  const q = $('hAra').value.trim();
+  if (!q) { $('hSonuc').innerHTML = ''; return; }
+  const l = await api('/api/hastalar?q=' + encodeURIComponent(q));
+  HASTA_SONUC = l;
+  $('hSonuc').innerHTML = l.length ? l.map((h, i) => `<div onclick="hastaSec(HASTA_SONUC[${i}])"><b>${esc(h.ad_soyad)}</b> · ${esc(h.telefon_g)} ${h.acik_borc ? `<span class="etiket e-acik">${h.acik_borc} açık veresiye</span>`:''}</div>`).join('')
+    : '<p class="soluk">Bulunamadı. "+ Yeni hasta" ile ekleyin.</p>';
+}
+function yeniHastaGoster() {
+  goster('yeniHasta');
+  const q = $('hAra').value.trim();
+  if (/\d{4,}/.test(q)) $('yhTel').value = q; else if (q) $('yhAd').value = q;
+  $('yhAd').focus();
+}
+async function hastaKaydet() {
+  try { const h = await api('/api/hastalar', {ad_soyad: $('yhAd').value, telefon: $('yhTel').value, aydinlatma: $('yhAyd').checked, tc_kimlik: $('yhTc').value, kimlik_goruldu: $('yhKim').checked}); hastaSec(h); }
+  catch (e) { mesaj('yhMesaj','hata',e.message); }
+}
+function hastaSec(h) {
+  if (ISLEM_ID) return;
+  HASTA = h;
+  $('hastaSecili').innerHTML = `<div class="satir"><div><b style="font-size:17px">${esc(h.ad_soyad)}</b><br><span class="soluk">${esc(h.telefon_g)}</span>${h.acik_borc ? ` <span class="etiket e-acik">${h.acik_borc} açık veresiye</span>`:''}</div><button class="b" style="margin-left:auto" onclick="telFormu()">Telefonu değiştir</button><button class="b" onclick="hastaDegistir()">Başka hasta</button></div>
+    <div id="telForm" class="gizli" style="margin-top:10px">
+      <div class="satir"><input id="yeniTel" placeholder="Yeni cep telefonu" inputmode="tel"><button class="b" onclick="telKodGonder()">Yeni numaraya kod gönder</button></div>
+      <div id="telKodAlan" class="satir gizli" style="margin-top:8px"><input id="telKod" placeholder="Kod" maxlength="6" inputmode="numeric" style="width:120px"><button class="b birincil" onclick="telOnayla()">Numarayı değiştir</button></div>
+      <div id="telMesaj"></div>
+    </div>`;
+  goster('hastaSecili'); gizle('hastaAra'); gizle('yeniHasta');
+  ['hAra','yhAd','yhTel','yhTc'].forEach(i => $(i).value=''); $('yhAyd').checked=false; $('yhKim').checked=false; $('hSonuc').innerHTML=''; mesaj('yhMesaj');
+  odakBarkod();
+}
+function telFormu() { if (ISLEM_ID) return; goster('telForm'); $('yeniTel').focus(); }
+async function telKodGonder() {
+  try { const r = await api(`/api/hasta/${HASTA.id}/telefon`, {telefon: $('yeniTel').value}); goster('telKodAlan');
+    $('telMesaj').innerHTML = `<div class="mesaj m-bilgi">Kod ${esc(r.telefon)} numarasına gönderildi. Hastadan kodu isteyin.${r.test_kodu ? ` TEST kodu: <b>${r.test_kodu}</b>` : ''}</div>`; $('telKod').focus(); }
+  catch (e) { mesaj('telMesaj','hata',e.message); }
+}
+async function telOnayla() {
+  try { const r = await api(`/api/hasta/${HASTA.id}/telefon_onayla`, {kod: $('telKod').value}); HASTA.telefon = r.telefon; HASTA.telefon_g = r.telefon_g; hastaSec(HASTA); }
+  catch (e) { mesaj('telMesaj','hata',e.message); }
+}
+function hastaDegistir() { if (ISLEM_ID) return; HASTA = null; gizle('hastaSecili'); goster('hastaAra'); $('hAra').focus(); }
+
+// ---------- ilaçlar
+function odakBarkod() { setTimeout(() => $('barkod').focus(), 30); }
+async function barkodOkut() {
+  if (ISLEM_ID) return;
+  const b = $('barkod').value.trim(); $('barkod').value = '';
+  if (!b) return;
+  const r = await api('/api/ilac?barkod=' + encodeURIComponent(b));
+  if (r.bulundu) { kalemEkle(b, r.ad); odakBarkod(); }
+  else { BILINMEYEN = b; $('bilBarkod').textContent = b; $('bilAd').value=''; goster('bilinmeyen'); $('bilAd').focus(); }
+}
+async function bilinmeyenKaydet() {
+  const ad = $('bilAd').value.trim(); if (!ad) return;
+  await api('/api/ilac', {barkod: BILINMEYEN, ad});
+  kalemEkle(BILINMEYEN, ad); gizle('bilinmeyen'); odakBarkod();
+}
+function elleEkleGoster() { goster('elle'); $('elleAd').value=''; $('elleAd').focus(); }
+function elleEkle() { const ad = $('elleAd').value.trim(); if (!ad) return; kalemEkle('', ad); gizle('elle'); odakBarkod(); }
+function kalemEkle(barkod, ad) {
+  const v = KALEMLER.find(k => k.barkod && k.barkod === barkod);
+  if (v) v.adet++; else KALEMLER.push({barkod, ilac_adi: ad, adet: 1});
+  kalemCiz();
+}
+function kalemCiz() {
+  const kilit = !!ISLEM_ID;
+  $('kalemler').innerHTML = KALEMLER.length ? KALEMLER.map((k,i) => `<tr><td><b>${esc(k.ilac_adi)}</b></td><td class="soluk">${esc(k.barkod||'-')}</td>
+    <td>${kilit ? k.adet : `<input type="number" min="1" max="999" value="${k.adet}" style="width:80px" onchange="KALEMLER[${i}].adet=Math.max(1,parseInt(this.value)||1)">`}</td>
+    <td>${kilit ? '' : `<button class="b tehlike" onclick="KALEMLER.splice(${i},1);kalemCiz()">Sil</button>`}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="soluk">Henüz ilaç okutulmadı.</td></tr>';
+}
+
+// ---------- onay
+function smsBilgiGoster(r) {
+  let h = `Kod <b>${esc(r.telefon)}</b> numarasına gönderildi. Kod ${r.sure_dakika} dakika geçerli. Hastadan kodu isteyin.`;
+  if (r.test_kodu) h += `<br><br>TEST MODU · Gönderilen kod: <span class="testkod">${r.test_kodu}</span>`;
+  $('smsBilgi').innerHTML = h;
+}
+async function islemAc() {
+  mesaj('onayMesaj');
+  if (!HASTA) return mesaj('onayMesaj','hata','Önce hastayı seçin.');
+  if (!KALEMLER.length) return mesaj('onayMesaj','hata','En az bir ilaç okutun.');
+  $('smsBtn').disabled = true;
+  try {
+    const r = await api('/api/islem', {hasta_id: HASTA.id, kalemler: KALEMLER, notlar: $('notlar').value});
+    ISLEM_ID = r.islem_id; kalemCiz(); $('notlar').disabled = true;
+    gizle('onayBaslat'); goster('onayKod');
+    if (r.gonderildi) { smsBilgiGoster(r); }
+    else { $('smsBilgi').innerHTML = ''; mesaj('onayMesaj','hata', r.hata + ' "Kodu tekrar gönder" ile yeniden deneyebilirsiniz.'); }
+    $('kod').value=''; $('kod').focus();
+  } catch (e) { mesaj('onayMesaj','hata',e.message); }
+  $('smsBtn').disabled = false;
+}
+async function kodTekrar() {
+  try { const r = await api(`/api/islem/${ISLEM_ID}/kod_gonder`, {}); smsBilgiGoster(r); mesaj('onayMesaj','ok','Yeni kod gönderildi. Eski kod artık geçersiz.'); $('kod').focus(); }
+  catch (e) { mesaj('onayMesaj','hata',e.message); }
+}
+async function kodOnayla() {
+  const kod = $('kod').value.trim();
+  if (kod.length !== 6) return mesaj('onayMesaj','hata','Kod 6 haneli olmalı.');
+  try {
+    const r = await api(`/api/islem/${ISLEM_ID}/onayla`, {kod});
+    const id = ISLEM_ID; yeniIslem();
+    $('onayMesaj').innerHTML = `<div class="mesaj m-ok"><b>Onaylandı.</b> İşlem no ${id}, ${tarih(r.onay_zamani)}. <a href="/belge/${id}">İşlem belgesini aç / yazdır</a></div>
+      <div class="mesaj m-bilgi"><b>Hastaya giden SMS</b> (${esc(r.sms_telefon)}, ${tarih(r.sms_gonderim)}):
+      <div style="margin-top:6px;padding:10px;background:#fff;border:1px solid var(--cizgi);border-radius:6px;white-space:pre-wrap;color:var(--yazi)">${esc(r.sms_metni)}</div>
+      <div class="soluk" style="margin-top:4px">Kod güvenlik için yıldızla gösterilir.</div></div>`;
+  } catch (e) { mesaj('onayMesaj','hata',e.message); $('kod').select(); }
+}
+async function islemIptal() {
+  const sebep = prompt('İptal sebebi (isteğe bağlı):', '');
+  if (sebep === null) return;
+  try { await api(`/api/islem/${ISLEM_ID}/iptal`, {sebep}); yeniIslem(); mesaj('onayMesaj','bilgi','İşlem iptal edildi.'); }
+  catch (e) { mesaj('onayMesaj','hata',e.message); }
+}
+function yeniIslem() {
+  ISLEM_ID = null; KALEMLER = []; HASTA = null; kalemCiz();
+  $('notlar').value=''; $('notlar').disabled=false;
+  gizle('onayKod'); goster('onayBaslat'); gizle('hastaSecili'); goster('hastaAra'); mesaj('onayMesaj');
+}
+
+// ---------- kayıtlar
+let kayitZaman;
+function kayitGecikmeli() { clearTimeout(kayitZaman); kayitZaman = setTimeout(kayitlariGetir, 300); }
+function durumEtiket(i) {
+  if (i.durum === 'iptal') return '<span class="etiket e-iptal">İptal</span>';
+  if (i.durum === 'bekliyor') return '<span class="etiket e-bekliyor">Onay bekliyor</span>';
+  if (i.odeme_zamani) return `<span class="etiket e-odendi">Borçtan düşüldü</span><div class="soluk">${tarih(i.odeme_zamani)} · ${esc(i.odeme_personel_adi)}</div>`;
+  return `<span class="etiket e-acik">Açık borç</span><div class="soluk">Onay: ${tarih(i.onay_zamani)}</div>`;
+}
+async function kayitlariGetir() {
+  const l = await api(`/api/islemler?durum=${$('kDurum').value}&q=${encodeURIComponent($('kAra').value.trim())}`);
+  $('kayitOzet').textContent = `${l.length} kayıt` + (l.length === 300 ? ' (ilk 300 gösteriliyor)' : '');
+  $('kayitTablo').innerHTML = l.map(i => `<tr>
+    <td>${i.id}</td><td>${tarih(i.olusturma)}</td>
+    <td><b>${esc(i.ad_soyad)}</b><div class="soluk">${esc(i.telefon_g)}</div></td>
+    <td>${i.kalemler.map(k => esc(k.ilac_adi) + (k.adet>1?` ×${k.adet}`:'')).join('<br>')}</td>
+    <td>${esc(i.personel_adi)}</td><td>${durumEtiket(i)}</td>
+    <td style="white-space:nowrap"><button class="b" onclick="detay(${i.id})">Detay</button>
+      ${i.durum==='onaylandi' && !i.odeme_zamani ? `<button class="b birincil" onclick="borctanDus(${i.id})">Borçtan düş</button>`:''}</td></tr>`).join('')
+    || '<tr><td colspan="7" class="soluk">Kayıt yok.</td></tr>';
+}
+async function borctanDus(id) {
+  const not = prompt('Borçtan düşülüyor. Not (isteğe bağlı, ör. "nakit ödendi"):', '');
+  if (not === null) return;
+  try { await api(`/api/islem/${id}/odendi`, {not}); kayitlariGetir(); if (!$('modal').classList.contains('gizli')) detay(id); }
+  catch (e) { alert(e.message); }
+}
+async function odemeGeriAl(id) {
+  const sebep = prompt('Borçtan düşme geri alınıyor. Sebep (zorunlu):', '');
+  if (!sebep) return;
+  try { await api(`/api/islem/${id}/odeme_geri_al`, {sebep}); kayitlariGetir(); detay(id); }
+  catch (e) { alert(e.message); }
+}
+async function detay(id) {
+  const d = await api('/api/islem/' + id);
+  $('modalIc').innerHTML = `<div class="satir"><h2 style="margin:0">İşlem #${d.id}</h2><span style="margin-left:auto"></span>
+      <a class="b" href="/belge/${d.id}" style="text-decoration:none;color:inherit">Belge / yazdır</a>
+      <button class="b" onclick="modalKapat()">Kapat</button></div>
+    <p><b>${esc(d.ad_soyad)}</b> · ${esc(d.telefon_g)}</p>
+    <p>${durumEtiket(d)}</p>
+    <p class="soluk">Açan: ${esc(d.personel_adi)} (${tarih(d.olusturma)})${d.onaylayan_adi ? ` · Kodu giren: ${esc(d.onaylayan_adi)}`:''}${d.notlar ? ` · Not: ${esc(d.notlar)}`:''}${d.odeme_notu ? ` · Ödeme notu: ${esc(d.odeme_notu)}`:''}</p>
+    <table><tr><th>İlaç</th><th>Barkod</th><th>Adet</th></tr>${d.kalemler.map(k => `<tr><td>${esc(k.ilac_adi)}</td><td>${esc(k.barkod||'-')}</td><td>${k.adet}</td></tr>`).join('')}</table>
+    <h2 style="margin-top:16px">Geçmiş</h2>
+    <table>${d.denetim.map(r => `<tr><td style="white-space:nowrap">${tarih(r.zaman)}</td><td>${esc(OLAY[r.olay]||r.olay)}</td><td>${esc(r.personel_adi||'-')}</td></tr>`).join('')}</table>
+    ${d.durum==='bekliyor' ? `<div class="mesaj m-bilgi" style="margin-top:12px"><b>Bu işlem hastanın onayını bekliyor.</b> Hastanın telefonuna gelen kodu girin ya da yeni kod gönderin.
+      <div class="satir" style="margin-top:8px"><input id="dKod" class="kod" maxlength="6" inputmode="numeric" placeholder="______">
+      <button class="b birincil" onclick="detayOnayla(${d.id})">Onayla</button><button class="b" onclick="detayTekrar(${d.id})">Kodu tekrar gönder</button>
+      <button class="b tehlike" onclick="detayIptal(${d.id})">İptal et</button></div><div id="dMesaj"></div></div>` : ''}
+    <h2 style="margin-top:16px">SMS'ler</h2>
+    <table><tr><th>Gönderim</th><th>Telefon</th><th>Kod</th><th>Telefona teslim</th></tr>${d.sms.map(s => `<tr><td>${tarih(s.gonderim)}</td><td>${esc(s.telefon.replace(/^(\d{3})(\d{3})(\d{2})(\d{2})$/,'0$1 $2 $3 $4'))}</td><td>${esc({aktif:'Geçerli',kullanildi:'Kullanıldı',gecersiz:'Geçersiz'}[s.durum]||s.durum)}</td><td>${esc(s.teslim_durumu||'Sorgulanmadı')}</td></tr><tr><td colspan="4" class="soluk" style="white-space:pre-wrap">SMS metni: ${esc(s.mesaj)}</td></tr>`).join('')}</table>
+    <div class="satir" style="margin-top:12px">
+      ${d.sms.length ? `<button class="b" onclick="teslimSorgula(${d.id})">SMS firmasından teslim durumunu sorgula</button>`:''}
+      ${d.durum==='onaylandi' && !d.odeme_zamani ? `<button class="b birincil" onclick="borctanDus(${d.id})">Borçtan düş</button>`:''}
+      ${d.odeme_zamani && DURUM.personel.yonetici ? `<button class="b tehlike" onclick="odemeGeriAl(${d.id})">Borçtan düşmeyi geri al</button>`:''}
+    </div>`;
+  goster('modal');
+}
+function modalKapat() { gizle('modal'); if (!$('s-kayitlar').classList.contains('gizli')) kayitlariGetir(); }
+async function detayOnayla(id) {
+  try { await api(`/api/islem/${id}/onayla`, {kod: $('dKod').value.trim()}); detay(id); }
+  catch (e) { mesaj('dMesaj','hata',e.message); }
+}
+async function detayTekrar(id) {
+  try { const r = await api(`/api/islem/${id}/kod_gonder`, {}); $('dMesaj').innerHTML = `<div class="mesaj m-ok">Yeni kod ${esc(r.telefon)} numarasına gönderildi.${r.test_kodu ? ` TEST kodu: <b>${r.test_kodu}</b>`:''}</div>`; }
+  catch (e) { mesaj('dMesaj','hata',e.message); }
+}
+async function detayIptal(id) {
+  const sebep = prompt('İptal sebebi (isteğe bağlı):', ''); if (sebep === null) return;
+  try { await api(`/api/islem/${id}/iptal`, {sebep}); detay(id); } catch (e) { mesaj('dMesaj','hata',e.message); }
+}
+async function teslimSorgula(id) {
+  try { const l = await api(`/api/islem/${id}/teslim_sorgula`, {}); await detay(id); alert(l.map(x => x.durum).join('\n') || 'Sorgulanacak SMS yok'); }
+  catch (e) { alert(e.message); }
+}
+
+// ---------- yönetim
+async function personelGetir() {
+  const l = await api('/api/personel');
+  $('pTablo').innerHTML = l.map(p => `<tr><td>${esc(p.ad)}</td><td>${p.yonetici?'Yönetici':'Personel'}</td><td>${p.aktif?'Aktif':'Pasif'}</td>
+    <td><button class="b" onclick="personelAktif(${p.id},${p.aktif?0:1})">${p.aktif?'Pasif yap':'Aktif yap'}</button>
+    <button class="b" onclick="sifreSifirla(${p.id})">Şifre ver</button></td></tr>`).join('');
+}
+async function personelEkle() {
+  try { await api('/api/personel', {ad: $('pAd').value, pin: $('pPin').value, yonetici: $('pYon').checked}); $('pAd').value=$('pPin').value=''; $('pYon').checked=false; mesaj('pMesaj','ok','Eklendi.'); personelGetir(); }
+  catch (e) { mesaj('pMesaj','hata',e.message); }
+}
+async function personelAktif(id, aktif) { try { await api(`/api/personel/${id}/aktif`, {aktif}); personelGetir(); } catch (e) { mesaj('pMesaj','hata',e.message); } }
+async function sifreSifirla(id) {
+  const pin = prompt('Yeni şifre (4-8 rakam):', ''); if (!pin) return;
+  try { await api(`/api/personel/${id}/sifre`, {pin}); mesaj('pMesaj','ok','Şifre değiştirildi.'); } catch (e) { mesaj('pMesaj','hata',e.message); }
+}
+async function sifremiDegistir() {
+  const eski = prompt('Mevcut şifreniz:', ''); if (!eski) return;
+  const yeni = prompt('Yeni şifre (4-8 rakam):', ''); if (!yeni) return;
+  try { await api('/api/sifre_degistir', {eski, yeni}); alert('Şifreniz değiştirildi.'); } catch (e) { alert(e.message); }
+}
+async function zincirKontrol() { const r = await api('/api/denetim/dogrula'); mesaj('zMesaj', r.saglam ? 'ok' : 'hata', r.mesaj); }
+async function smsTest() {
+  try { const r = await api('/api/sms_test', {telefon: $('stTel').value}); mesaj('stMesaj', r.basarili ? 'ok':'hata', (r.basarili ? 'Gönderildi. ' : 'Gönderilemedi. ') + 'Yanıt: ' + r.yanit); }
+  catch (e) { mesaj('stMesaj','hata',e.message); }
+}
+async function denetimGetir() {
+  const l = await api('/api/denetim');
+  $('dTablo').innerHTML = '<tr><th>No</th><th>Zaman</th><th>Olay</th><th>Personel</th><th>İşlem</th><th>Özet</th></tr>' + l.map(r => `<tr><td>${r.id}</td><td style="white-space:nowrap">${tarih(r.zaman)}</td><td>${esc(OLAY[r.olay]||r.olay)}</td><td>${esc(r.personel_adi||'-')}</td><td>${r.islem_id||''}</td><td class="h">${r.hash.slice(0,16)}…</td></tr>`).join('');
+}
+
+// Personel işlem yapmadan uzun süre beklerse ekranı kilitle (başkası onun adına işlem yapmasın)
+let SON_HAREKET = Date.now();
+['click','keydown'].forEach(o => document.addEventListener(o, () => SON_HAREKET = Date.now(), true));
+setInterval(() => { if (DURUM && DURUM.personel && Date.now() - SON_HAREKET > DURUM.oturum_dakika * 60000) { SON_HAREKET = Date.now(); api('/api/cikis', {}).finally(() => { yeniIslem(); baslat(); }); } }, 30000);
+baslat();
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+__pycache__/
+build/
+dist/
+*.spec
+*.exe
+veresiye.db
+ayarlar.ini
+sms_kayit.txt
+program_kayit.txt
+yedekler/
+pencere_ayarlari/

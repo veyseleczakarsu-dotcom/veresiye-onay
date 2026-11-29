@@ -1,0 +1,50 @@
+# Yeni sürüm yayınlama: "v1.5.0" gibi bir etiket (tag) gönderilince GitHub, Windows exe'sini kendisi üretir,
+# SHA-256 doğrulama dosyasıyla birlikte "Releases" sayfasına koyar. Programlar oradan kendiliğinden günceller.
+name: Surum yayinla
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Surum numarasini yaz
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          Set-Content -Path surum.txt -Value $v -NoNewline -Encoding ascii
+
+      - name: Testler
+        shell: pwsh
+        run: python -c "import ast; ast.parse(open('app.py', encoding='utf-8').read())"
+
+      - name: Exe uret
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller pywebview
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name VeresiyeOnay `
+            --add-data "arayuz;arayuz" --add-data "surum.txt;." app.py
+
+      - name: Dogrulama dosyasi
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash dist/VeresiyeOnay.exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path dist/VeresiyeOnay.exe.sha256 -Value "$h  VeresiyeOnay.exe" -NoNewline -Encoding ascii
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/VeresiyeOnay.exe
+            dist/VeresiyeOnay.exe.sha256
