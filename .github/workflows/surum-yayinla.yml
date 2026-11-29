@@ -1,13 +1,22 @@
-# Yeni sürüm yayınlama: "v1.5.0" gibi bir etiket (tag) gönderilince GitHub, Windows exe'sini kendisi üretir,
-# SHA-256 doğrulama dosyasıyla birlikte "Releases" sayfasına koyar. Programlar oradan kendiliğinden günceller.
+# Yeni sürüm yayınlama: surum.txt içindeki numara değiştirilip main dalına gönderilince GitHub,
+# Windows exe'sini kendisi üretir ve SHA-256 doğrulama dosyasıyla birlikte "Releases" sayfasına koyar.
+# Programlar oradan kendiliğinden güncellenir. Aynı numara zaten yayınlandıysa hiçbir şey yapmaz.
 name: Surum yayinla
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths:
+      - surum.txt
+      - .github/workflows/surum-yayinla.yml
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: surum-yayinla
+  cancel-in-progress: false
 
 jobs:
   exe:
@@ -15,36 +24,68 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Surum numarasini oku
+        id: surum
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content surum.txt -Raw).Trim().TrimStart("v")
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "surum.txt gecersiz: $v" }
+          "v=$v" >> $env:GITHUB_OUTPUT
+          gh release view "v$v" --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) { "var=1" >> $env:GITHUB_OUTPUT; Write-Host "v$v zaten yayinlanmis, atlaniyor." }
+          else { "var=0" >> $env:GITHUB_OUTPUT }
+          exit 0
+
       - uses: actions/setup-python@v5
+        if: steps.surum.outputs.var == '0'
         with:
           python-version: "3.12"
 
-      - name: Surum numarasini yaz
-        shell: pwsh
-        run: |
-          $v = "${{ github.ref_name }}".TrimStart("v")
-          Set-Content -Path surum.txt -Value $v -NoNewline -Encoding ascii
-
-      - name: Testler
-        shell: pwsh
-        run: python -c "import ast; ast.parse(open('app.py', encoding='utf-8').read())"
-
       - name: Exe uret
+        if: steps.surum.outputs.var == '0'
         shell: pwsh
         run: |
+          python -c "import ast; ast.parse(open('app.py', encoding='utf-8').read())"
           python -m pip install --upgrade pip
           python -m pip install pyinstaller pywebview
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name VeresiyeOnay `
             --add-data "arayuz;arayuz" --add-data "surum.txt;." app.py
 
+      - name: Exe calisiyor mu (kisa deneme)
+        if: steps.surum.outputs.var == '0'
+        shell: pwsh
+        run: |
+          $env:VERESIYE_VERI = "$env:RUNNER_TEMP\veri"
+          $p = Start-Process dist\VeresiyeOnay.exe -ArgumentList "--tarayici-acma" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep 2
+            try { $r = Invoke-RestMethod http://127.0.0.1:8765/api/durum; $ok = $true; break } catch {}
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Process VeresiyeOnay -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $ok) { throw "Exe acilmadi" }
+          Write-Host "Exe acildi: $($r | ConvertTo-Json -Compress)"
+
       - name: Dogrulama dosyasi
+        if: steps.surum.outputs.var == '0'
         shell: pwsh
         run: |
           $h = (Get-FileHash dist/VeresiyeOnay.exe -Algorithm SHA256).Hash.ToLower()
           Set-Content -Path dist/VeresiyeOnay.exe.sha256 -Value "$h  VeresiyeOnay.exe" -NoNewline -Encoding ascii
 
       - uses: softprops/action-gh-release@v2
+        if: steps.surum.outputs.var == '0'
         with:
+          tag_name: v${{ steps.surum.outputs.v }}
+          target_commitish: ${{ github.sha }}
+          name: Sürüm ${{ steps.surum.outputs.v }}
+          body: |
+            Veresiye Onay ${{ steps.surum.outputs.v }}.
+            İlk kurulum: VeresiyeOnay.exe dosyasını indirip kalıcı bir klasöre koyun ve çift tıklayın.
+            Kurulu programlar bu sürümü kendiliğinden alır.
           files: |
             dist/VeresiyeOnay.exe
             dist/VeresiyeOnay.exe.sha256
