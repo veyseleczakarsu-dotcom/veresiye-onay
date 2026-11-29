@@ -204,7 +204,7 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
       <button class="b" onclick="gunKontrol()">Güncellemeye şimdi bak</button>
       <button class="b tehlike gizli" id="geriDonBtn" onclick="geriDon()">Önceki sürüme dön</button>
     </div>
-    <p class="soluk" style="margin-top:8px">Program açılışta ve birkaç saatte bir kendiliğinden yeni sürüme bakar. Yeni sürüm indirilip doğrulanır, kayıtlarınıza dokunulmaz.
+    <p class="soluk" style="margin-top:8px">Program açılışta ve 10 dakikada bir kendiliğinden yeni sürüme bakar. Yeni sürüm indirilip doğrulanır, kayıtlarınıza dokunulmaz.
     Yeni sürüm açılamazsa program kendiliğinden eski sürüme döner.</p>
   </div>
   <div class="kart">
@@ -312,7 +312,7 @@ async function geriDon() {
   try { await api('/api/guncelleme/geri_don', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Önceki sürüm açılıyor…</p>'; }
   catch (e) { alert(e.message); }
 }
-setInterval(() => { if (DURUM && DURUM.personel) gunDurum(); }, 5 * 60000);
+setInterval(() => { if (DURUM && DURUM.personel) gunDurum(); }, 60000);
 let ESKI_LISTE = [];
 async function eskiAra(alan, kurulum) {
   $(alan).innerHTML = '<div class="soluk">Bilgisayarda eski kayıtlar aranıyor, biraz sürebilir…</div>';

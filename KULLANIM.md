@@ -73,7 +73,7 @@ Bu modda yapılan işlemlerin belgesinde kırmızı "TEST MODU, ispat değeri yo
 - Bilgisayara şifre koyun, kayıtları sadece gerekli personel görsün, borcu kapanan hastaların verilerini gereğinden uzun tutmayın.
 
 ## Otomatik güncelleme
-Program açılışta ve birkaç saatte bir yeni sürüm olup olmadığına bakar. Yeni sürüm varsa:
+Program açılışta ve 10 dakikada bir yeni sürüm olup olmadığına bakar (`ayarlar.ini` içinde `kontrol_araligi_dakika`). Yeni sürüm varsa:
 1. Arka planda indirilir ve **SHA-256 doğrulamasından** geçmeyen dosya kullanılmaz.
 2. Üstte yeşil bir şerit çıkar: "Şimdi yeniden başlat" diyebilir ya da bir sonraki açılışı bekleyebilirsiniz.
 3. Kayıtlarınıza (`VeresiyeOnay` klasörü) dokunulmaz; her açılışta zaten yedek alınır.

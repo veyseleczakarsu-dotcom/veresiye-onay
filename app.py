@@ -117,6 +117,8 @@ baslik =
 otomatik = evet
 ; Güncellemelerin yayınlandığı GitHub deposu (kullanici/depo)
 depo = veyseleczakarsu-dotcom/veresiye-onay
+; kaç dakikada bir yeni sürüme bakılsın (en az 5)
+kontrol_araligi_dakika = 10
 
 [iletimerkezi]
 api_key =
@@ -1601,7 +1603,11 @@ def guncelleme_dongusu():
     time.sleep(10)
     while True:
         guncelleme_kontrol()
-        time.sleep(6 * 3600)
+        try:
+            dk = max(5, CFG.getint("guncelleme", "kontrol_araligi_dakika"))
+        except ValueError:
+            dk = 10
+        time.sleep(dk * 60)
 
 
 @route("GET", "/api/guncelleme")
