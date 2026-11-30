@@ -413,6 +413,7 @@ async function hastaKayitlari(i) {
   const acik = l.filter(x => x.durum === 'onaylandi' && !x.odeme_zamani).length;
   $('modalIc').innerHTML = `<div class="satir"><h2 style="margin:0">${esc(h.ad_soyad)}</h2><span style="margin-left:auto"></span><button class="b" onclick="modalKapat()">Kapat</button></div>
     <p class="soluk">${esc(h.telefon_g)}${h.tc_kimlik ? ' · T.C. ' + esc(h.tc_kimlik) : ''} · ${l.length} kayıt${acik ? ` · <span class="etiket e-acik">${acik} açık borç</span>` : ''}</p>
+    <p style="margin:4px 0"><a class="b birincil" href="/dokum/${h.id}" style="text-decoration:none;display:inline-block">Hesap dökümü (özet + tüm kayıtlar, yazdırılabilir)</a></p>
     ${DURUM.personel.yonetici && l.some(x => x.odeme_zamani || (x.kismi_odemeler || []).some(k => !k.iptal_zamani)) ? `<p style="margin:4px 0"><button class="b" onclick="odemeDuzelt()">Ödemeyi düzelt (yanlış düşülen kaydı ya da kısmi ödemeyi geri al)</button></p>` : ''}
     ${acik > 1 ? `<div class="satir" style="margin:6px 0 10px"><label><input type="checkbox" id="hkTumu" onchange="document.querySelectorAll('.hkSec').forEach(c => c.checked = this.checked); hkSay()"> <b>Tüm açık borçları seç</b></label>
       <button class="b birincil" id="hkTopluBtn" onclick="topluDus()" disabled>Seçilenleri borçtan düş</button></div>` : ''}

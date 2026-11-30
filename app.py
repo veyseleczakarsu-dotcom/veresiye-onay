@@ -1692,6 +1692,87 @@ def esc(s):
     return ("" if s is None else str(s)).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
+def dokum_html(con, hid, bas="", bit=""):
+    """Hastanın genel hesap dökümü: özet + bütün veresiyeler tek tabloda. Veresiye tutarı yoktur,
+    sadece kısmi ödemelerde ödenen tutar toplanır."""
+    h = con.execute("SELECT * FROM hasta WHERE id=?", (hid,)).fetchone()
+    if not h:
+        return "<p>Hasta bulunamadı.</p>"
+    bas = bas if re.fullmatch(r"\d{4}-\d{2}-\d{2}", bas or "") else ""
+    bit = bit if re.fullmatch(r"\d{4}-\d{2}-\d{2}", bit or "") else ""
+    kosul, par = ["i.hasta_id=?"], [hid]
+    if bas:
+        kosul.append("substr(i.olusturma,1,10) >= ?"); par.append(bas)
+    if bit:
+        kosul.append("substr(i.olusturma,1,10) <= ?"); par.append(bit)
+    liste = [islem_ozet(con, r) for r in con.execute(ISLEM_SORGU + " WHERE " + " AND ".join(kosul) + " ORDER BY i.olusturma", par)]
+    onayli = [x for x in liste if x["durum"] == "onaylandi"]
+    kapali = [x for x in onayli if x["odeme_zamani"]]
+    acik = [x for x in onayli if not x["odeme_zamani"]]
+    aktif_kismi = lambda x: [k for k in x["kismi_odemeler"] if not k.get("iptal_zamani")]
+    kismili_acik = [x for x in acik if aktif_kismi(x)]
+    kismi_kurus = 0
+    kismi_adet = 0
+    for x in onayli:
+        for k in aktif_kismi(x):
+            kismi_adet += 1
+            try:
+                kismi_kurus += tutar_kurus(k["tutar"]) if k["tutar"] else 0
+            except ApiHata:
+                pass
+    tarihler = [x["olusturma"] for x in onayli]
+    gun = lambda iso: gun_g(iso) if iso else "-"
+    ozet = f"""<table class="k">
+<tr><td>Toplam veresiye (onaylı)</td><td><b>{len(onayli)}</b></td></tr>
+<tr><td>Tamamen ödenip kapanan</td><td><b class="ok">{len(kapali)}</b></td></tr>
+<tr><td>Açık borç</td><td><b class="no">{len(acik)}</b>{f" (bunların {len(kismili_acik)} tanesinde kısmi ödeme var)" if kismili_acik else ""}</td></tr>
+<tr><td>Alınan kısmi ödemeler</td><td>{kismi_adet} kez, toplam <b>{tutar_bicim(kismi_kurus) if kismi_adet else "0 TL"}</b></td></tr>
+<tr><td>İlk / son veresiye</td><td>{gun(min(tarihler)) if tarihler else "-"} &middot; {gun(max(tarihler)) if tarihler else "-"}</td></tr>
+{f"<tr><td>Onay bekleyen / iptal</td><td>{sum(1 for x in liste if x['durum']=='bekliyor')} / {sum(1 for x in liste if x['durum']=='iptal')}</td></tr>" if len(liste) != len(onayli) else ""}
+</table>"""
+    def durum(x):
+        if x["durum"] == "iptal":
+            return "<span class='no'>İptal</span>"
+        if x["durum"] == "bekliyor":
+            return "Onay bekliyor"
+        if x["odeme_zamani"]:
+            return "<b class='ok'>Ödendi</b>"
+        return "<b class='no'>Açık</b>" + (" (kısmi ödemeli)" if aktif_kismi(x) else "")
+    def kismi(x):
+        return "<br>".join(f"{gun(k['zaman'])}: {esc(k['tutar'] or '-')}"
+                           + (" <s>geri alındı</s>" if k.get("iptal_zamani") else "") for k in x["kismi_odemeler"]) or ""
+    def ilaclar(x):
+        return "<br>".join(esc(k["ilac_adi"]) + (f" ×{k['adet']}" if k["adet"] > 1 else "") for k in x["kalemler"])
+    satirlar = "".join(
+        f"<tr class='{'kapali' if x['odeme_zamani'] else ''}'><td>{x['id']}</td><td>{gun(x['olusturma'])}</td>"
+        f"<td>{ilaclar(x)}</td>"
+        f"<td>{durum(x)}</td><td>{gun(x['odeme_zamani']) if x['odeme_zamani'] else ''}</td><td>{kismi(x)}</td></tr>"
+        for x in liste) or "<tr><td colspan='6'>Bu aralıkta kayıt yok.</td></tr>"
+    aralik = (f"{gun_g(bas + 'T00:00:00') if bas else 'başlangıç'} – {gun_g(bit + 'T00:00:00') if bit else 'bugün'}"
+              if bas or bit else "Bütün kayıtlar")
+    return f"""<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Hesap dökümü · {esc(h['ad_soyad'])}</title>
+<style>body{{font-family:Segoe UI,Arial,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;color:#111;font-size:14px}}
+h1{{font-size:20px;margin:0 0 4px}} h2{{font-size:15px;margin:22px 0 6px;border-bottom:1px solid #999}}
+table{{border-collapse:collapse;width:100%}} td,th{{border:1px solid #bbb;padding:5px 7px;text-align:left;vertical-align:top}}
+th{{background:#eee}} .ok{{color:#065f2c}} .no{{color:#9a1b1b}} tr.kapali td{{color:#555}}
+.k td:first-child{{width:240px;font-weight:600;background:#f6f6f6}} .np{{margin:10px 0}}
+@media print{{.np,button{{display:none}}}}</style></head><body>
+<div style="float:right" class="np"><button onclick="history.length>1?history.back():location.href='/'" style="padding:8px 14px">&larr; Programa dön</button>
+<button onclick="print()" style="padding:8px 14px">Yazdır / PDF</button></div>
+<h1>{esc(CFG.get('genel','eczane_adi'))}</h1><div>Hasta hesap dökümü &middot; Döküm tarihi: {gun_g(simdi())}</div>
+<h2>{esc(h['ad_soyad'])} &middot; {telefon_goster(h['telefon'])}{f" &middot; T.C. {esc(h['tc_kimlik'])}" if h['tc_kimlik'] else ""}</h2>
+<form class="np" method="get" onsubmit="event.preventDefault();location.replace('/dokum/{hid}?bas='+this.bas.value+'&bit='+this.bit.value)">
+Tarih aralığı (alım tarihine göre): <input type="date" name="bas" value="{bas}"> – <input type="date" name="bit" value="{bit}">
+<button>Göster</button> <button type="button" onclick="location.replace('/dokum/{hid}')">Hepsi</button></form>
+<p><b>{aralik}</b></p>
+<h2>Özet</h2>{ozet}
+<h2>Veresiyeler</h2>
+<table><tr><th>No</th><th>Alım tarihi</th><th>İlaçlar</th><th>Durum</th><th>Borçtan düşülme</th><th>Kısmi ödemeler</th></tr>{satirlar}</table>
+<p style="font-size:12px;color:#444;margin-top:18px">Programda ilaç tutarları tutulmaz; sadece kısmi ödemelerde ödenen tutar yazılır.
+Her kaydın ayrıntılı ve kanıt niteliğindeki belgesi için programda kaydın "Belge / yazdır" düğmesini kullanın.</p>
+</body></html>"""
+
+
 def tarih_g(iso):
     if not iso:
         return "-"
@@ -1861,7 +1942,7 @@ class Isleyici(http.server.BaseHTTPRequestHandler):
                 return self._gonder(403, "Izin yok", "text/plain")
         u = urllib.parse.urlparse(self.path)
         yol = u.path
-        if method == "GET" and not yol.startswith("/api/") and not yol.startswith("/belge/"):
+        if method == "GET" and not yol.startswith("/api/") and not yol.startswith("/belge/") and not yol.startswith("/dokum/"):
             return self._statik(yol)
         if method == "POST":
             # basit CSRF koruması: sadece kendi sayfamızdan gelen istekler
@@ -1877,6 +1958,13 @@ class Isleyici(http.server.BaseHTTPRequestHandler):
                     if not p:
                         return self._gonder(401, "<p>Önce programa giriş yapın.</p>", "text/html; charset=utf-8")
                     return self._gonder(200, belge_html(con, int(m.group(1))), "text/html; charset=utf-8")
+                m = re.match(r"^/dokum/(\d+)$", yol)
+                if m:
+                    if not p:
+                        return self._gonder(401, "<p>Önce programa giriş yapın.</p>", "text/html; charset=utf-8")
+                    q = urllib.parse.parse_qs(u.query)
+                    return self._gonder(200, dokum_html(con, int(m.group(1)), q.get("bas", [""])[0], q.get("bit", [""])[0]),
+                                        "text/html; charset=utf-8")
                 for rm, rx, fn, giris, yonetici in ROUTES:
                     mm = rx.match(yol)
                     if rm == method and mm:
