@@ -1232,6 +1232,16 @@ def gun_g(iso):
 
 def tutar_coz(metin):
     """'150', '150,50', '1.500', '1.500,75 TL' gibi yazımları okunur hale getirir: '150 TL', '1.500,75 TL'."""
+    return tutar_bicim(tutar_kurus(metin))
+
+
+def tutar_bicim(kurus):
+    tam = f"{kurus // 100:,}".replace(",", ".")
+    k = kurus % 100
+    return f"{tam},{k:02d} TL" if k else f"{tam} TL"
+
+
+def tutar_kurus(metin):
     t = re.sub(r"(?i)tl|₺|\s", "", str(metin or ""))
     if re.fullmatch(r"\d{1,3}(\.\d{3})+(,\d{1,2})?", t):
         t = t.replace(".", "")
@@ -1239,9 +1249,7 @@ def tutar_coz(metin):
     if not re.fullmatch(r"\d{1,7}(\.\d{1,2})?", t) or float(t) <= 0:
         raise ApiHata("Kısmi ödeme tutarını rakamla yazın (ör. 150 ya da 150,50).")
     tam, _, kurus = t.partition(".")
-    tam = f"{int(tam):,}".replace(",", ".")
-    kurus = (kurus + "00")[:2]
-    return f"{tam},{kurus} TL" if kurus != "00" else f"{tam} TL"
+    return int(tam) * 100 + int((kurus + "00")[:2])
 
 
 def bilgi_sms(con, pid, islem, mesaj, ek=None):
@@ -1302,38 +1310,73 @@ def api_odendi(ctx, con, iid):
 
 @route("POST", "/api/toplu_odendi")
 def api_toplu_odendi(ctx, con):
-    """Bir hastanın seçilen açık borçlarını tek seferde 'Tamamı ödendi' yapar; hastaya tek bilgi SMS'i gider."""
+    """Bir hastanın seçilen açık borçlarını tek seferde işler: her kayıt 'tam' (borçtan düşülür) ya da
+    'kismi' (tutarlı kısmi ödeme). Hepsi doğrulanmadan hiçbiri yazılmaz. Hastaya tek bilgi SMS'i gider."""
     pid = ctx["personel"]["id"]
+    v = ctx["veri"]
+    ham = v.get("kalemler")
+    if ham is None:  # eski biçim: sadece numaralar, hepsi tamamı ödendi
+        ham = [{"id": x, "tur": "tam"} for x in (v.get("islem_ids") or [])]
+    secim = {}
     try:
-        idler = sorted({int(x) for x in ctx["veri"].get("islem_ids") or []})
-    except (TypeError, ValueError):
+        for k in ham:
+            secim[int(k["id"])] = (k.get("tur") or "tam", k.get("tutar"))
+    except (TypeError, ValueError, KeyError):
         raise ApiHata("Geçersiz seçim.")
-    if not idler:
+    if not secim:
         raise ApiHata("Borçtan düşülecek kayıt seçin.")
-    islemler = [con.execute("SELECT * FROM islem WHERE id=?", (i,)).fetchone() for i in idler]
-    for i, x in zip(idler, islemler):
+    idler = sorted(secim)
+    islemler = {}
+    for i in idler:
+        x = con.execute("SELECT * FROM islem WHERE id=?", (i,)).fetchone()
         if not x or x["durum"] != "onaylandi":
             raise ApiHata(f"{i} numaralı kayıt onaylanmış bir veresiye değil.")
         if x["odeme_zamani"]:
             raise ApiHata(f"{i} numaralı kayıt zaten borçtan düşülmüş.")
-    if len({x["hasta_id"] for x in islemler}) != 1:
+        if secim[i][0] not in ("tam", "kismi"):
+            raise ApiHata("Geçersiz ödeme türü.")
+        islemler[i] = x
+    if len({x["hasta_id"] for x in islemler.values()}) != 1:
         raise ApiHata("Toplu borçtan düşmede bütün kayıtlar aynı hastanın olmalı.")
+    kurus = {}
+    for i in idler:
+        if secim[i][0] == "kismi":
+            try:
+                kurus[i] = tutar_kurus(secim[i][1])
+            except ApiHata:
+                raise ApiHata(f"{i} numaralı kayıt için kısmi ödeme tutarını rakamla yazın (ör. 150 ya da 150,50).")
     zaman = simdi()
-    notu = (ctx["veri"].get("not") or "").strip() or None
-    for x in islemler:
+    notu = (v.get("not") or "").strip() or None
+    tamlar = [islemler[i] for i in idler if secim[i][0] == "tam"]
+    kismiler = [islemler[i] for i in idler if secim[i][0] == "kismi"]
+    for x in tamlar:
         con.execute("UPDATE islem SET odeme_zamani=?, odeme_personel_id=?, odeme_notu=? WHERE id=?", (zaman, pid, notu, x["id"]))
         denetime_yaz(con, pid, "BORCTAN_DUSULDU", x["id"], {"zaman": zaman, "not": notu, "toplu": idler})
+    for x in kismiler:
+        t = tutar_bicim(kurus[x["id"]])
+        con.execute("INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar) VALUES(?,?,?,?,?)",
+                    (x["id"], zaman, pid, notu, t))
+        denetime_yaz(con, pid, "KISMI_ODEME", x["id"], {"zaman": zaman, "tutar": t, "not": notu, "toplu": idler})
     con.commit()
+
+    def aralik(lst):
+        a, b = gun_g(min(x["olusturma"] for x in lst)), gun_g(max(x["olusturma"] for x in lst))
+        return a if a == b else f"{a} - {b}"
     eczane = CFG.get("genel", "eczane_adi")
-    if len(islemler) == 1:
-        mesaj = f"{eczane}: {gun_g(islemler[0]['olusturma'])} tarihli veresiyeniz borctan dusulmustur. Tesekkur ederiz."
+    toplam = tutar_bicim(sum(kurus.values())) if kismiler else ""
+    if tamlar and kismiler:
+        mesaj = (f"{eczane}: {len(tamlar)} adet veresiyeniz borctan dusulmus, {len(kismiler)} adet veresiyeniz icin "
+                 f"toplam {toplam} kismi odemeniz alinmistir. Tesekkur ederiz.")
+    elif tamlar:
+        mesaj = (f"{eczane}: {aralik(tamlar)} tarihli veresiyeniz borctan dusulmustur. Tesekkur ederiz." if len(tamlar) == 1 else
+                 f"{eczane}: {aralik(tamlar)} tarihli {len(tamlar)} adet veresiyeniz borctan dusulmustur. Tesekkur ederiz.")
     else:
-        ilk = min(islemler, key=lambda x: x["olusturma"]); son = max(islemler, key=lambda x: x["olusturma"])
-        aralik = gun_g(ilk["olusturma"]) if gun_g(ilk["olusturma"]) == gun_g(son["olusturma"]) \
-            else f"{gun_g(ilk['olusturma'])} - {gun_g(son['olusturma'])}"
-        mesaj = (f"{eczane}: {aralik} tarihli {len(islemler)} adet veresiyeniz borctan dusulmustur. "
-                 f"Tesekkur ederiz.")
-    return {"ok": True, "adet": len(islemler), "sms": bilgi_sms(con, pid, islemler[0], mesaj, {"toplu": idler})}
+        mesaj = (f"{eczane}: {aralik(kismiler)} tarihli veresiyeniz icin {toplam} kismi odemeniz alindi. Tesekkur ederiz."
+                 if len(kismiler) == 1 else
+                 f"{eczane}: {len(kismiler)} adet veresiyeniz icin toplam {toplam} kismi odemeniz alinmistir. Tesekkur ederiz.")
+    ilk = islemler[idler[0]]
+    return {"ok": True, "adet": len(idler), "tam": len(tamlar), "kismi": len(kismiler), "toplam": toplam,
+            "sms": bilgi_sms(con, pid, ilk, mesaj, {"toplu": idler})}
 
 
 @route("POST", r"/api/islem/(\d+)/odeme_geri_al", yonetici=True)
