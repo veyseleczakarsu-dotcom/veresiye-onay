@@ -99,6 +99,8 @@ dis_erisim = hayir
 oturum_zaman_asimi_dakika = 15
 ; program açıkken kaç saatte bir otomatik yedek alınsın
 yedek_saat_araligi = 6
+; yedeklerin ayrıca kopyalanacağı ikinci klasör (USB bellek, OneDrive/Google Drive klasörü vb.). Boşsa kopyalanmaz.
+ek_yedek_klasoru =
 
 [sms]
 ; sahte       : SMS gönderilmez, kod ekranda ve sms_kayit.txt dosyasında görünür (TEST İÇİN)
@@ -333,6 +335,17 @@ CREATE TRIGGER IF NOT EXISTS kalem_sms_sonrasi_eklenmez BEFORE INSERT ON islem_k
   WHEN EXISTS (SELECT 1 FROM otp WHERE islem_id = NEW.islem_id)
     OR (SELECT durum FROM islem WHERE id = NEW.islem_id) <> 'bekliyor'
   BEGIN SELECT RAISE(ABORT, 'SMS gonderildikten sonra ilac eklenemez'); END;
+-- Hasta onaylı ödeme / geri alma / telefon değişikliği kayıtları kullanıldıktan sonra değiştirilemez
+CREATE TRIGGER IF NOT EXISTS odeme_talep_kilidi BEFORE UPDATE ON odeme_talep WHEN OLD.durum = 'kullanildi'
+  BEGIN SELECT RAISE(ABORT, 'Onaylanmis odeme kaydi degistirilemez'); END;
+CREATE TRIGGER IF NOT EXISTS odeme_talep_silinmez BEFORE DELETE ON odeme_talep
+  BEGIN SELECT RAISE(ABORT, 'Odeme kaydi silinemez'); END;
+CREATE TRIGGER IF NOT EXISTS geri_alma_kod_kilidi BEFORE UPDATE ON geri_alma_kod WHEN OLD.durum = 'kullanildi'
+  BEGIN SELECT RAISE(ABORT, 'Kullanilmis kod kaydi degistirilemez'); END;
+CREATE TRIGGER IF NOT EXISTS geri_alma_kod_silinmez BEFORE DELETE ON geri_alma_kod
+  BEGIN SELECT RAISE(ABORT, 'Kod kaydi silinemez'); END;
+CREATE TRIGGER IF NOT EXISTS tel_degisim_kilidi BEFORE UPDATE ON tel_degisim WHEN OLD.durum = 'kullanildi'
+  BEGIN SELECT RAISE(ABORT, 'Kullanilmis kod kaydi degistirilemez'); END;
 -- Onayda kullanılmış kodun kaydı değiştirilemez (sadece teslim raporu eklenebilir)
 CREATE TRIGGER IF NOT EXISTS otp_kilidi BEFORE UPDATE ON otp
   WHEN OLD.durum = 'kullanildi' AND (NEW.durum IS NOT OLD.durum OR NEW.telefon IS NOT OLD.telefon
@@ -362,7 +375,11 @@ def yedek_al():
     if not os.path.exists(DB_PATH):
         return None
     os.makedirs(YEDEK_DIR, exist_ok=True)
-    hedef = os.path.join(YEDEK_DIR, "veresiye_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".db")
+    ad = "veresiye_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+    hedef, n = os.path.join(YEDEK_DIR, ad + ".db"), 1
+    while os.path.exists(hedef):  # aynı saniyede ikinci yedek öncekinin üzerine yazmasın
+        n += 1
+        hedef = os.path.join(YEDEK_DIR, f"{ad}_{n}.db")
     with LOCK:
         kaynak = baglan()
         hedef_con = sqlite3.connect(hedef)
@@ -375,7 +392,51 @@ def yedek_al():
             os.remove(os.path.join(YEDEK_DIR, eski))
         except OSError:
             pass
+    ek_yedege_kopyala(hedef)
     return hedef
+
+
+EK_YEDEK = {"son": None, "hata": None}
+
+
+def ek_yedek_klasoru():
+    return (CFG.get("genel", "ek_yedek_klasoru", fallback="") or "").strip()
+
+
+def ek_yedege_kopyala(dosya):
+    """Yedeği ikinci bir klasöre de kopyalar (bilgisayar bozulursa kayıtlar kaybolmasın). Son 60 kopya tutulur."""
+    k = ek_yedek_klasoru()
+    if not k or DENEME:
+        return
+    try:
+        hedef_dir = os.path.join(k, "VeresiyeOnay_yedek")
+        os.makedirs(hedef_dir, exist_ok=True)
+        shutil.copy2(dosya, os.path.join(hedef_dir, os.path.basename(dosya)))
+        for eski in sorted(f for f in os.listdir(hedef_dir) if f.startswith("veresiye_"))[:-60]:
+            try:
+                os.remove(os.path.join(hedef_dir, eski))
+            except OSError:
+                pass
+        EK_YEDEK.update(son=simdi(), hata=None)
+    except Exception as e:
+        EK_YEDEK.update(hata=f"{simdi()} · {e}")
+
+
+def db_saglik_kontrol():
+    """Açılışta kayıt dosyasının bozulup bozulmadığına ve denetim zincirine bakar."""
+    try:
+        c = baglan()
+        try:
+            r = c.execute("PRAGMA quick_check").fetchone()[0]
+            z = denetimi_dogrula(c)
+        finally:
+            c.close()
+        DB_SAGLIK.update(dosya=r, zincir_saglam=z["saglam"], zincir_mesaj=z["mesaj"])
+    except Exception as e:
+        DB_SAGLIK.update(dosya=f"okunamadı: {e}", zincir_saglam=False, zincir_mesaj=str(e))
+
+
+DB_SAGLIK = {"dosya": "ok", "zincir_saglam": True, "zincir_mesaj": ""}
 
 
 def yedek_dongusu():
@@ -632,6 +693,7 @@ def api_durum(ctx, con):
     return {"kurulum_gerekli": kurulum, "eczane_adi": CFG.get("genel", "eczane_adi"),
             "sms_saglayici": CFG.get("sms", "saglayici"), "test_modu": test_modu(), "deneme": DENEME,
             "yeniden_baslatabilir": bool(EXE_YOLU),
+            "db_saglik": DB_SAGLIK if p else {"dosya": DB_SAGLIK["dosya"], "zincir_saglam": DB_SAGLIK["zincir_saglam"]},
             "oturum_dakika": OTURUM_SURESI // 60,
             "personel": {"id": p["id"], "ad": p["ad"], "yonetici": bool(p["yonetici"])} if p else None,
             "personeller": [dict(r) for r in con.execute("SELECT id, ad FROM personel WHERE aktif=1 ORDER BY ad")]}
@@ -841,6 +903,8 @@ def _personel_ekle(con, v, yonetici, ekleyen):
         raise ApiHata("Personel adı girin.")
     if not re.fullmatch(r"\d{4,8}", pin):
         raise ApiHata("Şifre 4-8 haneli rakam olmalı.")
+    if con.execute("SELECT 1 FROM personel WHERE ara(ad)=?", (ara_bicim(ad),)).fetchone():
+        raise ApiHata("Bu adla bir personel zaten var. Kayıtlarda karışmasın diye soyadını da yazın.")
     tuz = secrets.token_hex(16)
     cur = con.execute("INSERT INTO personel(ad, pin_tuz, pin_hash, yonetici, olusturma) VALUES(?,?,?,?,?)",
                       (ad, tuz, pin_hash(pin, tuz), 1 if yonetici else 0, simdi()))
@@ -1031,7 +1095,7 @@ def api_hasta_ekle(ctx, con):
     return {"id": cur.lastrowid, "ad_soyad": ad, "telefon": tel, "telefon_g": telefon_goster(tel)}
 
 
-@route("POST", r"/api/hasta/(\d+)/telefon")
+@route("POST", r"/api/hasta/(\d+)/telefon", yonetici=True)
 def api_tel_degis(ctx, con, hid):
     """Telefon değişikliği: yeni numaraya kod gider, hasta kodu söyleyince numara değişir."""
     h = con.execute("SELECT * FROM hasta WHERE id=?", (int(hid),)).fetchone()
@@ -1065,7 +1129,7 @@ def api_tel_degis(ctx, con, hid):
     return r
 
 
-@route("POST", r"/api/hasta/(\d+)/telefon_onayla")
+@route("POST", r"/api/hasta/(\d+)/telefon_onayla", yonetici=True)
 def api_tel_onayla(ctx, con, hid):
     h = con.execute("SELECT * FROM hasta WHERE id=?", (int(hid),)).fetchone()
     d = con.execute("SELECT * FROM tel_degisim WHERE hasta_id=? AND durum='aktif' ORDER BY id DESC LIMIT 1",
@@ -1086,6 +1150,17 @@ def api_tel_onayla(ctx, con, hid):
     denetime_yaz(con, ctx["personel"]["id"], "TELEFON_DEGISTI", None,
                  {"hasta_id": h["id"], "eski": h["telefon"], "yeni": d["yeni_telefon"]})
     con.commit()
+    # Eski numaraya bilgi: numara hastanın bilgisi dışında değiştirildiyse fark etsin
+    try:
+        yeni_g = telefon_goster(d["yeni_telefon"])
+        maske = yeni_g[:4] + " *** ** " + yeni_g[-2:]
+        ok, ref, ham = sms_gonder(h["telefon"], f"{CFG.get('genel', 'eczane_adi')}: Veresiye kaydinizdaki telefon numarasi "
+                                  f"{maske} olarak degistirildi. Bilginiz disindaysa lutfen eczaneyle gorusun.")
+        denetime_yaz(con, ctx["personel"]["id"], "BILGI_SMS_GONDERILDI" if ok else "SMS_GONDERILEMEDI", None,
+                     {"amac": "eski_numaraya_bilgi", "hasta_id": h["id"], "telefon": h["telefon"], "saglayici_ref": ref})
+        con.commit()
+    except Exception:
+        pass
     return {"ok": True, "telefon": d["yeni_telefon"], "telefon_g": telefon_goster(d["yeni_telefon"])}
 
 
@@ -1142,6 +1217,112 @@ def api_yedek_indir(ctx, con):
     con.commit()
     with open(yol, "rb") as f:
         return ("DOSYA", f.read(), os.path.basename(yol))
+
+
+def _ayar_yaz(bolum, anahtar, deger):
+    """ayarlar.ini'de tek bir değeri değiştirir (yorumlar korunur); yoksa bölümün altına ekler."""
+    with open(CFG_PATH, encoding="utf-8") as f:
+        metin = f.read()
+    desen = re.compile(rf"^(\s*{re.escape(anahtar)}\s*=).*$", re.M)
+    if desen.search(metin):
+        metin = desen.sub(lambda m: m.group(1) + " " + deger, metin, count=1)
+    elif re.search(rf"^\[{re.escape(bolum)}\]\s*$", metin, re.M):
+        metin = re.sub(rf"^(\[{re.escape(bolum)}\]\s*)$", lambda m: m.group(1) + f"\n{anahtar} = {deger}", metin, count=1, flags=re.M)
+    else:
+        metin += f"\n[{bolum}]\n{anahtar} = {deger}\n"
+    with open(CFG_PATH, "w", encoding="utf-8") as f:
+        f.write(metin)
+    CFG.set(bolum, anahtar, deger)
+
+
+def _yedek_klasorleri():
+    l = [YEDEK_DIR]
+    if ek_yedek_klasoru():
+        l.append(os.path.join(ek_yedek_klasoru(), "VeresiyeOnay_yedek"))
+    return l
+
+
+@route("GET", "/api/yedekler", yonetici=True)
+def api_yedekler(ctx, con):
+    liste = []
+    for i, k in enumerate(_yedek_klasorleri()):
+        try:
+            dosyalar = sorted((f for f in os.listdir(k) if re.fullmatch(r"veresiye_\d{8}_\d{6}(_\d+)?\.db", f)), reverse=True)
+        except OSError:
+            continue
+        for f in dosyalar[:30]:
+            oz = _db_ozet(os.path.join(k, f)) or {}
+            liste.append({"yol": os.path.join(k, f), "ad": f, "yer": "Bu bilgisayar" if i == 0 else "İkinci yedek klasörü",
+                          "hasta": oz.get("hasta"), "islem": oz.get("islem"), "son_kayit": oz.get("son_kayit")})
+    return {"yedekler": liste, "ek_klasor": ek_yedek_klasoru(), "ek_durum": EK_YEDEK, "yedek_klasoru": YEDEK_DIR,
+            "saglik": DB_SAGLIK}
+
+
+@route("POST", "/api/ek_yedek_klasoru", yonetici=True)
+def api_ek_yedek_klasoru(ctx, con):
+    k = (ctx["veri"].get("klasor") or "").strip().strip('"')
+    if k:
+        if not os.path.isdir(k):
+            raise ApiHata("Bu klasör bulunamadı. Klasörün yolunu kopyalayıp yapıştırın (ör. D:\\ ya da OneDrive klasörü).")
+        try:
+            deneme = os.path.join(k, ".veresiye_yazma_denemesi")
+            with open(deneme, "w") as f:
+                f.write("x")
+            os.remove(deneme)
+        except OSError:
+            raise ApiHata("Bu klasöre yazılamıyor. Başka bir klasör seçin.")
+        if os.path.normcase(os.path.abspath(k)).startswith(os.path.normcase(os.path.abspath(VERI_DIR))):
+            raise ApiHata("İkinci yedek, programın kendi klasörü dışında bir yerde olmalı.")
+    _ayar_yaz("genel", "ek_yedek_klasoru", k)
+    denetime_yaz(con, ctx["personel"]["id"], "EK_YEDEK_KLASORU", None, {"klasor": k})
+    con.commit()
+    if k:
+        yedek_al()
+        if EK_YEDEK["hata"]:
+            raise ApiHata("Klasör kaydedildi ama yedek kopyalanamadı: " + EK_YEDEK["hata"])
+    return {"ok": True, "ek_durum": EK_YEDEK}
+
+
+@route("POST", "/api/yedek_geri_yukle", yonetici=True)
+def api_yedek_geri_yukle(ctx, con):
+    """Seçilen yedeği kayıt dosyasının yerine koyar. Önce şimdiki hâlin yedeği alınır (geri dönülebilsin)."""
+    yol = ctx["veri"].get("yol") or ""
+    kl = [os.path.normcase(os.path.abspath(k)) for k in _yedek_klasorleri()]
+    if (os.path.normcase(os.path.dirname(os.path.abspath(yol))) not in kl
+            or not re.fullmatch(r"veresiye_\d{8}_\d{6}(_\d+)?\.db", os.path.basename(yol)) or not os.path.isfile(yol)):
+        raise ApiHata("Yedek dosyası bulunamadı.")
+    try:
+        k = sqlite3.connect(f"file:{yol}?mode=ro", uri=True)
+        k.row_factory = sqlite3.Row
+        sag = k.execute("PRAGMA quick_check").fetchone()[0]
+        z = denetimi_dogrula(k)
+        k.close()
+    except Exception as e:
+        raise ApiHata(f"Bu yedek okunamadı: {e}")
+    if sag != "ok":
+        raise ApiHata("Bu yedek dosyası da bozuk. Daha eski bir yedek seçin.")
+    pid, ad = ctx["personel"]["id"], ctx["personel"]["ad"]
+    onceki = _db_ozet(DB_PATH)
+    con.commit()
+    con.close()
+    onceki_yedek = yedek_al()
+    kaynak = sqlite3.connect(f"file:{yol}?mode=ro", uri=True)
+    hedef = sqlite3.connect(DB_PATH)
+    kaynak.backup(hedef)
+    kaynak.close()
+    hedef.close()
+    db_hazirla(yedekle=False)
+    c2 = baglan()
+    denetime_yaz(c2, pid if c2.execute("SELECT 1 FROM personel WHERE id=?", (pid,)).fetchone() else None,
+                 "YEDEKTEN_GERI_YUKLENDI", None, {"yedek": os.path.basename(yol), "yapan": ad,
+                 "onceki_hal_yedegi": os.path.basename(onceki_yedek or ""), "onceki_ozet": onceki,
+                 "yedek_zinciri_saglam": z["saglam"]})
+    c2.commit()
+    c2.close()
+    db_saglik_kontrol()
+    SESSIONS.clear()
+    ctx["cerez"] = ""
+    return {"ok": True}
 
 
 @route("POST", "/api/islem")
@@ -1792,6 +1973,7 @@ OLAY_ADI = {
     "ODEME_ONAY_KODU_GONDERILDI": "Ödeme için hastaya onay kodu gönderildi",
     "ODEME_HASTA_ONAYLADI": "Hasta ödemeyi kodla onayladı",
     "KISMI_ODEME_GERI_ALINDI": "Kısmi ödeme geri alındı (hasta kodla onayladı)",
+    "YEDEKTEN_GERI_YUKLENDI": "Kayıtlar yedekten geri yüklendi", "EK_YEDEK_KLASORU": "İkinci yedek klasörü ayarlandı",
     "DENEME_KAYDI": "DENEME KAYDI (gerçek değil)", "DENEME_ORTAMI_KURULDU": "Deneme ortamı kuruldu",
     "DENEME_ORTAMINA_GECILDI": "Deneme ortamına geçildi",
     "GERI_ALMA_KODU_GONDERILDI": "Borçtan düşmeyi geri almak için hastaya kod gönderildi", "SMS_TESLIM_RAPORU": "SMS firmasından teslim raporu alındı",
@@ -2452,6 +2634,7 @@ def main():
             time.sleep(2)
             return
         raise
+    db_saglik_kontrol()
     threading.Thread(target=deneme_artiklarini_sil, daemon=True).start()
     threading.Thread(target=yedek_dongusu, daemon=True).start()
     threading.Thread(target=guncelleme_dongusu, daemon=True).start()

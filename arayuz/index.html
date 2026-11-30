@@ -52,6 +52,7 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
 </head>
 <body>
 <div id="denemeSerit" class="gizli" style="background:#b42318;color:#fff;text-align:center;padding:10px;font-weight:700;font-size:15px">DENEME ORTAMI: Buradaki kayıtlar gerçek değildir, SMS gitmez. Gerçek kayıtlarınıza dönmek için: Yönetim &gt; "Deneme'den çık". <button class="b" style="margin-left:10px" onclick="denemeKapat()">Deneme'den çık</button></div>
+<div id="saglikSerit" class="gizli" style="background:#7a271a;color:#fff;text-align:center;padding:10px;font-weight:700;font-size:15px"></div>
 <div id="testSerit" class="test-serit gizli">TEST MODU: SMS gerçekten gönderilmiyor, kod ekranda gösteriliyor. Gerçek kullanım için ayarlar.ini dosyasında SMS sağlayıcısını ayarlayın.</div>
 <div id="gunSerit" class="gizli" style="background:#dcfae6;color:#085d3a;text-align:center;padding:8px;font-weight:600;font-size:14px"></div>
 <header>
@@ -223,6 +224,14 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
     <h2>Yedek</h2>
     <p class="soluk">Program her açılışta ve açıkken birkaç saatte bir <code>yedekler</code> klasörüne kendiliğinden yedek alır. Bilgisayar bozulursa diye haftada bir buradan yedeği indirip USB belleğe ya da e-postanıza kopyalayın.</p>
     <a class="b" href="/api/yedek" style="text-decoration:none;color:inherit;display:inline-block">Yedeği indir</a>
+    <h3 style="margin:16px 0 4px;font-size:15px">İkinci yedek yeri (önerilir)</h3>
+    <p class="soluk">Bilgisayar bozulur ya da çalınırsa kayıtlar kaybolmasın diye her yedeğin bir kopyası buraya da konur. USB bellek, harici disk ya da OneDrive / Google Drive klasörü olabilir.</p>
+    <div class="satir"><input id="ekKlasor" style="flex:1;min-width:240px" placeholder="Klasör yolu, ör. D:\  ya da  C:\Users\...\OneDrive"><button class="b" onclick="ekKlasorKaydet()">Kaydet</button></div>
+    <div id="ekDurum" class="soluk" style="margin-top:6px"></div>
+    <h3 style="margin:16px 0 4px;font-size:15px">Yedekten geri yükle</h3>
+    <p class="soluk">Sadece kayıt dosyası bozulursa ya da bilgisayar değişirse kullanın. Geri yüklemeden önce şimdiki hâlin de yedeği alınır.</p>
+    <button class="b" onclick="yedekleriGetir()">Yedekleri listele</button>
+    <div id="yedekListe" style="margin-top:8px"></div>
   </div>
   <div class="kart">
     <h2>Program sürümü ve güncelleme</h2>
@@ -300,7 +309,7 @@ const gizle = id => $(id).classList.add('gizli');
 const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
 const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
-const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',KISMI_ODEME_GERI_ALINDI:'Kısmi ödeme geri alındı (hasta onayladı)',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
+const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',YEDEKTEN_GERI_YUKLENDI:'Yedekten geri yüklendi',EK_YEDEK_KLASORU:'İkinci yedek yeri ayarlandı',KISMI_ODEME_GERI_ALINDI:'Kısmi ödeme geri alındı (hasta onayladı)',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
 
 async function api(yol, veri) {
   const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(veri)};
@@ -321,6 +330,10 @@ async function baslat() {
   DURUM = await api('/api/durum');
   $('baslik').textContent = DURUM.eczane_adi + ' · Veresiye Onay';
   $('denemeSerit').classList.toggle('gizli', !DURUM.deneme);
+  const sg = DURUM.db_saglik || {};
+  const sgSorun = sg.dosya && sg.dosya !== 'ok' ? 'UYARI: Kayıt dosyasında bozulma bulundu. Yönetim > Yedek bölümünden son sağlam yedeği geri yükleyin.'
+    : (sg.zincir_saglam === false ? 'UYARI: Denetim kayıtlarının zincirinde bozulma var; kayıtlar program dışından değiştirilmiş olabilir. Yönetim > Kayıt bütünlüğü.' : '');
+  $('saglikSerit').textContent = sgSorun; $('saglikSerit').classList.toggle('gizli', !sgSorun);
   $('testSerit').classList.toggle('gizli', !DURUM.test_modu || DURUM.deneme);
   if ($('denemeKart')) { $('denemeAcAlan').classList.toggle('gizli', !!DURUM.deneme); $('denemeKapatAlan').classList.toggle('gizli', !DURUM.deneme); }
   ['kurulum','giris','s-yeni','s-kayitlar','s-hastalar','s-yonetim'].forEach(gizle); gizle('menu');
@@ -343,7 +356,7 @@ function sayfa(ad) {
   if (ad === 'yeni') { if (!HASTA) $('hAra').focus(); else odakBarkod(); }
   if (ad === 'kayitlar') kayitlariGetir();
   if (ad === 'hastalar') hastalariGetir();
-  if (ad === 'yonetim') { personelGetir(); gunDurum(); $('smsMod').textContent = DURUM.sms_saglayici; }
+  if (ad === 'yonetim') { personelGetir(); gunDurum(); yedekDurum(); $('smsMod').textContent = DURUM.sms_saglayici; }
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => sayfa(b.dataset.sayfa));
 
@@ -382,6 +395,32 @@ async function denemeAc() {
 async function denemeKapat() {
   if (!confirm("Deneme'den çıkılsın mı? Bütün deneme kayıtları silinecek ve program gerçek kayıtlarınızla açılacak.")) return;
   try { await api('/api/deneme/kapat', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Gerçek kayıtlarınıza dönülüyor… Pencere birkaç saniye içinde yeniden açılacak.</p>'; }
+  catch (e) { alert(e.message); }
+}
+async function yedekDurum() {
+  try {
+    const r = await api('/api/yedekler'); $('ekKlasor').value = r.ek_klasor || '';
+    $('ekDurum').innerHTML = !r.ek_klasor ? '<span style="color:var(--uyari)">İkinci yedek yeri ayarlanmamış.</span>'
+      : (r.ek_durum.hata ? `<span style="color:var(--hata)">Son kopyalama başarısız: ${esc(r.ek_durum.hata)}</span>`
+      : (r.ek_durum.son ? `Son kopya: ${tarih(r.ek_durum.son)}` : 'Ayarlı. İlk kopya bir sonraki yedekte alınacak.'));
+    return r;
+  } catch (e) {}
+}
+async function ekKlasorKaydet() {
+  try { await api('/api/ek_yedek_klasoru', {klasor: $('ekKlasor').value}); await yedekDurum(); }
+  catch (e) { $('ekDurum').innerHTML = `<span style="color:var(--hata)">${esc(e.message)}</span>`; }
+}
+async function yedekleriGetir() {
+  const r = await yedekDurum(); if (!r) return;
+  $('yedekListe').innerHTML = r.yedekler.length ? `<table><tr><th>Yedek zamanı</th><th>Yer</th><th>Hasta / işlem</th><th></th></tr>${r.yedekler.map((y, i) =>
+    `<tr><td>${esc(y.ad.replace(/veresiye_(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)(_\d+)?\.db/, '$3.$2.$1 $4:$5:$6'))}</td><td>${esc(y.yer)}</td><td>${y.hasta ?? '-'} / ${y.islem ?? '-'}</td>
+     <td><button class="b tehlike" onclick="yedekYukle(${i})">Geri yükle</button></td></tr>`).join('')}</table>` : '<p class="soluk">Yedek bulunamadı.</p>';
+  window.YEDEKLER = r.yedekler;
+}
+async function yedekYukle(i) {
+  const y = window.YEDEKLER[i];
+  if (!confirm(`Kayıtlar ${y.ad} yedeğindeki hâline döndürülecek. Bu yedekten SONRA yapılan kayıtlar geri yüklenen dosyada olmayacak (şimdiki hâlin yedeği alınır). Devam edilsin mi?`)) return;
+  try { await api('/api/yedek_geri_yukle', {yol: y.yol}); alert('Yedek geri yüklendi. Lütfen tekrar giriş yapın.'); location.reload(); }
   catch (e) { alert(e.message); }
 }
 async function geriDon() {
@@ -537,7 +576,7 @@ async function hastaDuzeltAc(i) {
     <p><label>T.C. kimlik no<br><input id="hdTc" style="width:260px" inputmode="numeric" maxlength="11" value="${esc(h.tc_kimlik || '')}"></label></p>
     <p><label><input type="checkbox" id="hdKim" ${h.kimlik_goruldu ? 'checked' : ''}> Kimliğine baktım, ad soyad doğru</label></p>
     <p><label><input type="checkbox" id="hdAyd" ${h.aydinlatma_zamani ? 'checked' : ''}> Aydınlatma metni verildi / okundu</label></p>
-    <p class="soluk">Telefon numarası burada değişmez. Yeni veresiye ekranında hastayı seçip "Telefonu değiştir" deyin; yeni numaraya kod gider.</p>
+    <p class="soluk">Telefon numarası burada değişmez. Yönetici, Yeni veresiye ekranında hastayı seçip "Telefonu değiştir" der; yeni numaraya kod gider, eski numaraya bilgi SMS'i gider.</p>
     <p><label>Düzeltme sebebi (zorunlu)<br><input id="hdSebep" style="width:100%" placeholder="ör. T.C. no yanlış girilmişti"></label></p>
     <div class="satir"><button class="b birincil" onclick="hastaDuzeltKaydet(${h.id})">Kaydet</button></div>
     <div id="hdMesaj"></div>
@@ -637,7 +676,7 @@ async function hastaKaydet() {
 function hastaSec(h) {
   if (ISLEM_ID) return;
   HASTA = h;
-  $('hastaSecili').innerHTML = `<div class="satir"><div><b style="font-size:17px">${esc(h.ad_soyad)}</b><br><span class="soluk">${esc(h.telefon_g)}</span>${h.acik_borc ? ` <span class="etiket e-acik">${h.acik_borc} açık veresiye</span>`:''}</div><button class="b" style="margin-left:auto" onclick="telFormu()">Telefonu değiştir</button><button class="b" onclick="hastaDegistir()">Başka hasta</button></div>
+  $('hastaSecili').innerHTML = `<div class="satir"><div><b style="font-size:17px">${esc(h.ad_soyad)}</b><br><span class="soluk">${esc(h.telefon_g)}</span>${h.acik_borc ? ` <span class="etiket e-acik">${h.acik_borc} açık veresiye</span>`:''}</div>${DURUM.personel.yonetici ? `<button class="b" style="margin-left:auto" onclick="telFormu()">Telefonu değiştir</button>` : '<span style="margin-left:auto"></span>'}<button class="b" onclick="hastaDegistir()">Başka hasta</button></div>
     <div id="telForm" class="gizli" style="margin-top:10px">
       <div class="satir"><input id="yeniTel" placeholder="Yeni cep telefonu" inputmode="tel"><button class="b" onclick="telKodGonder()">Yeni numaraya kod gönder</button></div>
       <div id="telKodAlan" class="satir gizli" style="margin-top:8px"><input id="telKod" placeholder="Kod" maxlength="6" inputmode="numeric" style="width:120px"><button class="b birincil" onclick="telOnayla()">Numarayı değiştir</button></div>
