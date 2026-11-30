@@ -318,9 +318,17 @@ CREATE TRIGGER IF NOT EXISTS otp_kilidi BEFORE UPDATE ON otp
 """
 
 
+def ara_bicim(metin):
+    """Aramada büyük/küçük harf farkını kaldırır (Türkçe dahil): İSMAİL = ismail, ILGAZ = ılgaz = ilgaz."""
+    if metin is None:
+        return None
+    return str(metin).replace("İ", "i").replace("I", "i").replace("ı", "i").lower().replace("i\u0307", "i")
+
+
 def baglan():
     con = sqlite3.connect(DB_PATH, timeout=15)
     con.row_factory = sqlite3.Row
+    con.create_function("ara", 1, ara_bicim, deterministic=True)
     con.execute("PRAGMA foreign_keys=ON")
     return con
 
@@ -878,8 +886,8 @@ def api_hastalar(ctx, con):
     aktif = "" if tum else " AND h.aktif=1"
     sinir = 200 if tum else 30
     if q:
-        rows = con.execute(sql + f" WHERE (h.ad_soyad LIKE ? OR (?<>'' AND h.telefon LIKE ?) OR h.tc_kimlik LIKE ?){aktif}"
-                           f" ORDER BY h.ad_soyad LIMIT {sinir}", (f"%{q}%", rakam, f"%{rakam.lstrip('0')}%", f"{q}%"))
+        rows = con.execute(sql + f" WHERE (ara(h.ad_soyad) LIKE ? OR (?<>'' AND h.telefon LIKE ?) OR h.tc_kimlik LIKE ?){aktif}"
+                           f" ORDER BY h.ad_soyad LIMIT {sinir}", (f"%{ara_bicim(q)}%", rakam, f"%{rakam.lstrip('0')}%", f"{q}%"))
     else:
         rows = con.execute(sql + f" WHERE 1=1{aktif} ORDER BY h.id DESC LIMIT {sinir}")
     return [dict(r, telefon_g=telefon_goster(r["telefon"])) for r in rows]
@@ -1389,9 +1397,9 @@ def api_islemler(ctx, con):
         par.append(int(ctx["q"]["hasta_id"]))
     if q:
         rakam = re.sub(r"\D", "", q).lstrip("0")
-        kosul.append("(h.ad_soyad LIKE ? OR (?<>'' AND h.telefon LIKE ?) OR CAST(i.id AS TEXT)=? OR EXISTS("
-                     "SELECT 1 FROM islem_kalem k WHERE k.islem_id=i.id AND (k.ilac_adi LIKE ? OR k.barkod=?)))")
-        par += [f"%{q}%", rakam, f"%{rakam}%", q, f"%{q}%", q]
+        kosul.append("(ara(h.ad_soyad) LIKE ? OR (?<>'' AND h.telefon LIKE ?) OR CAST(i.id AS TEXT)=? OR EXISTS("
+                     "SELECT 1 FROM islem_kalem k WHERE k.islem_id=i.id AND (ara(k.ilac_adi) LIKE ? OR k.barkod=?)))")
+        par += [f"%{ara_bicim(q)}%", rakam, f"%{rakam}%", q, f"%{ara_bicim(q)}%", q]
     sql = ISLEM_SORGU + (" WHERE " + " AND ".join(kosul) if kosul else "") + " ORDER BY i.id DESC LIMIT 300"
     return [islem_ozet(con, r) for r in con.execute(sql, par)]
 
