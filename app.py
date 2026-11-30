@@ -258,7 +258,7 @@ CREATE TRIGGER IF NOT EXISTS ithal_denetim_silinmez BEFORE DELETE ON ithal_denet
 -- Kısmi ödemeler: tutar tutulmaz, sadece kısmi ödeme yapıldığı, zamanı, personeli ve notu
 CREATE TABLE IF NOT EXISTS kismi_odeme(
   id INTEGER PRIMARY KEY, islem_id INTEGER NOT NULL REFERENCES islem(id), zaman TEXT NOT NULL,
-  personel_id INTEGER REFERENCES personel(id), notu TEXT);
+  personel_id INTEGER REFERENCES personel(id), notu TEXT, tutar TEXT);
 CREATE TRIGGER IF NOT EXISTS kismi_odeme_degismez BEFORE UPDATE ON kismi_odeme
   BEGIN SELECT RAISE(ABORT, 'Kismi odeme kaydi degistirilemez'); END;
 CREATE TRIGGER IF NOT EXISTS kismi_odeme_silinmez BEFORE DELETE ON kismi_odeme
@@ -375,6 +375,7 @@ def db_hazirla(yedekle=True):
         _kolon_ekle(con, "islem", "eski_no", "INTEGER")
         _kolon_ekle(con, "hasta", "aktif", "INTEGER NOT NULL DEFAULT 1")
     con.executescript(SEMA)
+    _kolon_ekle(con, "kismi_odeme", "tutar", "TEXT")  # 1.0.15 öncesi kısmi ödeme tablosu
     con.commit()
     con.close()
 
@@ -557,7 +558,7 @@ def islem_ozet(con, r):
         "SELECT barkod, ilac_adi, adet FROM islem_kalem WHERE islem_id=? ORDER BY id", (r["id"],))]
     d["telefon_g"] = telefon_goster(d.get("telefon"))
     d["kismi_odemeler"] = [dict(k) for k in con.execute(
-        "SELECT k.zaman, k.notu, p.ad AS personel_adi FROM kismi_odeme k LEFT JOIN personel p ON p.id=k.personel_id "
+        "SELECT k.zaman, k.notu, k.tutar, p.ad AS personel_adi FROM kismi_odeme k LEFT JOIN personel p ON p.id=k.personel_id "
         "WHERE k.islem_id=? ORDER BY k.id", (r["id"],))]
     return d
 
@@ -1213,21 +1214,63 @@ def api_iptal(ctx, con, iid):
     return {"ok": True}
 
 
+def gun_g(iso):
+    """SMS için kısa tarih (bilgisayarın yerel saatine göre)."""
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%d.%m.%Y")
+    except (TypeError, ValueError):
+        return str(iso or "")
+
+
+def tutar_coz(metin):
+    """'150', '150,50', '1.500', '1.500,75 TL' gibi yazımları okunur hale getirir: '150 TL', '1.500,75 TL'."""
+    t = re.sub(r"(?i)tl|₺|\s", "", str(metin or ""))
+    if re.fullmatch(r"\d{1,3}(\.\d{3})+(,\d{1,2})?", t):
+        t = t.replace(".", "")
+    t = t.replace(",", ".")
+    if not re.fullmatch(r"\d{1,7}(\.\d{1,2})?", t) or float(t) <= 0:
+        raise ApiHata("Kısmi ödeme tutarını rakamla yazın (ör. 150 ya da 150,50).")
+    tam, _, kurus = t.partition(".")
+    tam = f"{int(tam):,}".replace(",", ".")
+    kurus = (kurus + "00")[:2]
+    return f"{tam},{kurus} TL" if kurus != "00" else f"{tam} TL"
+
+
+def bilgi_sms(con, pid, islem, mesaj):
+    """Ödeme sonrası hastaya bilgi SMS'i. Gönderilemese de ödeme kaydı geçerli kalır."""
+    hasta = con.execute("SELECT * FROM hasta WHERE id=?", (islem["hasta_id"],)).fetchone()
+    try:
+        ok, ref, ham = sms_gonder(hasta["telefon"], mesaj)
+    except Exception as e:  # ağ hatası vb.
+        ok, ref, ham = False, "", str(e)
+    if ok:
+        denetime_yaz(con, pid, "BILGI_SMS_GONDERILDI", islem["id"],
+                     {"telefon": hasta["telefon"], "mesaj": mesaj, "saglayici_ref": ref})
+    else:
+        denetime_yaz(con, pid, "SMS_GONDERILEMEDI", islem["id"], {"amac": "odeme_bilgisi", "mesaj": mesaj, "yanit": ham[:300]})
+    con.commit()
+    return {"gonderildi": ok, "mesaj": mesaj, "telefon": telefon_goster(hasta["telefon"]), "hata": None if ok else ham[:300]}
+
+
 @route("POST", r"/api/islem/(\d+)/kismi_odeme")
 def api_kismi_odeme(ctx, con, iid):
-    """Kısmi ödeme kaydı: tutar yazılmaz. İşlem açık borç olarak kalır."""
+    """Kısmi ödeme kaydı: tutar yazılır, işlem açık borç olarak kalır, hastaya bilgi SMS'i gider."""
     pid = ctx["personel"]["id"]
     islem = con.execute("SELECT * FROM islem WHERE id=?", (int(iid),)).fetchone()
     if not islem or islem["durum"] != "onaylandi":
         raise ApiHata("Sadece onaylanmış veresiyelere kısmi ödeme girilebilir.")
     if islem["odeme_zamani"]:
         raise ApiHata("Bu veresiye zaten tamamen borçtan düşülmüş.")
+    tutar = tutar_coz(ctx["veri"].get("tutar"))
     zaman = simdi()
     notu = (ctx["veri"].get("not") or "").strip() or None
-    con.execute("INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu) VALUES(?,?,?,?)", (islem["id"], zaman, pid, notu))
-    denetime_yaz(con, pid, "KISMI_ODEME", islem["id"], {"zaman": zaman, "not": notu})
+    con.execute("INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar) VALUES(?,?,?,?,?)",
+                (islem["id"], zaman, pid, notu, tutar))
+    denetime_yaz(con, pid, "KISMI_ODEME", islem["id"], {"zaman": zaman, "tutar": tutar, "not": notu})
     con.commit()
-    return {"ok": True}
+    mesaj = (f"{CFG.get('genel', 'eczane_adi')}: {gun_g(islem['olusturma'])} tarihli veresiyeniz icin {tutar} "
+             f"kismi odemeniz alindi. Tesekkur ederiz.")
+    return {"ok": True, "tutar": tutar, "sms": bilgi_sms(con, pid, islem, mesaj)}
 
 
 @route("POST", r"/api/islem/(\d+)/odendi")
@@ -1244,7 +1287,9 @@ def api_odendi(ctx, con, iid):
                 (zaman, pid, notu, islem["id"]))
     denetime_yaz(con, pid, "BORCTAN_DUSULDU", islem["id"], {"zaman": zaman, "not": notu})
     con.commit()
-    return {"ok": True}
+    mesaj = (f"{CFG.get('genel', 'eczane_adi')}: {gun_g(islem['olusturma'])} tarihli veresiyeniz borctan dusulmustur. "
+             f"Tesekkur ederiz.")
+    return {"ok": True, "sms": bilgi_sms(con, pid, islem, mesaj)}
 
 
 @route("POST", r"/api/islem/(\d+)/odeme_geri_al", yonetici=True)
@@ -1391,6 +1436,8 @@ def api_denetim(ctx, con):
         if d["olay"] == "VERESIYE_ACILDI" and d.pop("islem_notu", None):
             notlar.append(r["islem_notu"])
         d.pop("islem_notu", None)
+        if isinstance(v, dict) and v.get("tutar"):
+            notlar.append("Tutar: " + str(v["tutar"]))
         for anahtar in ("not", "sebep"):
             if isinstance(v, dict) and v.get(anahtar):
                 notlar.append(str(v[anahtar]))
@@ -1451,6 +1498,7 @@ OLAY_ADI = {
     "KOD_SURESI_DOLDU": "Kodun süresi doldu", "HASTA_KOD_ILE_ONAYLADI": "Hasta SMS koduyla onayladı",
     "ISLEM_IPTAL": "İşlem iptal edildi", "BORCTAN_DUSULDU": "Borçtan düşüldü",
     "BORCTAN_DUSME_GERI_ALINDI": "Borçtan düşme geri alındı (hasta kodla onayladı)",
+    "BILGI_SMS_GONDERILDI": "Hastaya bilgi SMS'i gönderildi",
     "GERI_ALMA_KODU_GONDERILDI": "Borçtan düşmeyi geri almak için hastaya kod gönderildi", "SMS_TESLIM_RAPORU": "SMS firmasından teslim raporu alındı",
     "SAAT_GERIYE_ALINMIS": "UYARI: Bilgisayar saati geriye alınmış", "ESKI_KAYITLAR_ALINDI": "Eski kayıtlar içeri alındı",
     "GUNCELLEME": "Program güncellendi", "KAYIT_BIRLESTIRILDI": "Başka kayıt dosyası eklendi",
@@ -1502,7 +1550,7 @@ def belge_html(con, iid):
         satirlar.append(f"<tr><td>{tarih_g(g['zaman'])}</td><td>{esc(g['personel_adi'] or '-')}</td><td>{ne}</td></tr>")
     hasta_gecmis = ("<h2>Hasta bilgisinde yapılan düzeltmeler</h2><table><tr><th>Zaman</th><th>Personel</th><th>Değişiklik</th></tr>"
                     + "".join(satirlar) + "</table>") if satirlar else ""
-    kismi = "<br>".join(f"{tarih_g(k['zaman'])} &middot; {esc(k['personel_adi'] or '-')}" + (f" &middot; Not: {esc(k['notu'])}" if k["notu"] else "")
+    kismi = "<br>".join(f"{tarih_g(k['zaman'])}" + (f" &middot; <b>{esc(k['tutar'])}</b>" if k["tutar"] else "") + f" &middot; {esc(k['personel_adi'] or '-')}" + (f" &middot; Not: {esc(k['notu'])}" if k["notu"] else "")
                         for k in d["kismi_odemeler"]) or "Yok"
     if d["durum"] == "onaylandi":
         durum = f"<b class='ok'>HASTA TARAFINDAN SMS KODUYLA ONAYLANDI</b> &middot; {tarih_g(d['onay_zamani'])}"
