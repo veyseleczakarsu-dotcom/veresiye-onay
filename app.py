@@ -23,7 +23,7 @@ import time
 import urllib.parse
 import urllib.request
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from http import cookies
 
 if getattr(sys, "frozen", False):
@@ -35,7 +35,12 @@ else:
     PAKET = BASE
 # Kayıtlar programın nerede durduğundan bağımsız, SABİT bir klasörde tutulur.
 # Böylece programın yeni sürümü başka klasöre açılsa ya da exe'ye geçilse de aynı kayıtlar kullanılır.
-VERI_DIR = os.environ.get("VERESIYE_VERI") or os.path.join(os.path.expanduser("~"), "VeresiyeOnay")
+ANA_VERI_DIR = os.environ.get("VERESIYE_VERI") or os.path.join(os.path.expanduser("~"), "VeresiyeOnay")
+# Deneme ortamı: gerçek kayıtlardan tamamen ayrı bir klasör (ANA_VERI_DIR/deneme). SMS gitmez.
+DENEME = os.environ.get("VERESIYE_DENEME") == "1"
+DENEME_DIR = os.path.join(ANA_VERI_DIR, "deneme")
+DENEME_SIL_ISARETI = os.path.join(ANA_VERI_DIR, "deneme_silinecek")
+VERI_DIR = DENEME_DIR if DENEME else ANA_VERI_DIR
 os.makedirs(VERI_DIR, exist_ok=True)
 DB_PATH = os.path.join(VERI_DIR, "veresiye.db")
 CFG_PATH = os.path.join(VERI_DIR, "ayarlar.ini")
@@ -189,6 +194,9 @@ def _ayar_tasi(bolum, anahtar, eski, yeni):
 ayarlari_yukle()
 _ayar_tasi("sms", "tekrar_gonderme_bekleme_saniye", "60", "2")  # 1.0.8: kullanıcı isteğiyle 60 sn -> 2 sn
 CFG = ayarlari_yukle()
+if DENEME:  # deneme ortamında asla gerçek SMS gitmez, güncelleme yapılmaz
+    CFG.set("sms", "saglayici", "sahte")
+    CFG.set("guncelleme", "otomatik", "hayir")
 OTURUM_SURESI = CFG.getint("genel", "oturum_zaman_asimi_dakika") * 60
 
 
@@ -605,7 +613,8 @@ def api_durum(ctx, con):
     kurulum = con.execute("SELECT COUNT(*) FROM personel").fetchone()[0] == 0
     p = ctx["personel"]
     return {"kurulum_gerekli": kurulum, "eczane_adi": CFG.get("genel", "eczane_adi"),
-            "sms_saglayici": CFG.get("sms", "saglayici"), "test_modu": test_modu(),
+            "sms_saglayici": CFG.get("sms", "saglayici"), "test_modu": test_modu(), "deneme": DENEME,
+            "yeniden_baslatabilir": bool(EXE_YOLU),
             "oturum_dakika": OTURUM_SURESI // 60,
             "personel": {"id": p["id"], "ad": p["ad"], "yonetici": bool(p["yonetici"])} if p else None,
             "personeller": [dict(r) for r in con.execute("SELECT id, ad FROM personel WHERE aktif=1 ORDER BY ad")]}
@@ -1586,6 +1595,8 @@ OLAY_ADI = {
     "ISLEM_IPTAL": "İşlem iptal edildi", "BORCTAN_DUSULDU": "Borçtan düşüldü",
     "BORCTAN_DUSME_GERI_ALINDI": "Borçtan düşme geri alındı (hasta kodla onayladı)",
     "BILGI_SMS_GONDERILDI": "Hastaya bilgi SMS'i gönderildi",
+    "DENEME_KAYDI": "DENEME KAYDI (gerçek değil)", "DENEME_ORTAMI_KURULDU": "Deneme ortamı kuruldu",
+    "DENEME_ORTAMINA_GECILDI": "Deneme ortamına geçildi",
     "GERI_ALMA_KODU_GONDERILDI": "Borçtan düşmeyi geri almak için hastaya kod gönderildi", "SMS_TESLIM_RAPORU": "SMS firmasından teslim raporu alındı",
     "SAAT_GERIYE_ALINMIS": "UYARI: Bilgisayar saati geriye alınmış", "ESKI_KAYITLAR_ALINDI": "Eski kayıtlar içeri alındı",
     "GUNCELLEME": "Program güncellendi", "KAYIT_BIRLESTIRILDI": "Başka kayıt dosyası eklendi",
@@ -1980,17 +1991,18 @@ DEVIR_DOSYASI = os.path.join(VERI_DIR, "devir.json")
 DEVIR_SURESI = 90  # saniye: yeni sürüm bu süre içinde açılmazsa devir geçersiz olur
 
 
-def _oturum_devri_hazirla(token):
+def _oturum_devri_hazirla(token, dosya=None):
     """Yeniden başlatmada açık oturumu yeni sürüme aktarmak için tek kullanımlık, kısa ömürlü bir kod üretir.
     Dosyaya sadece kodun özeti yazılır; kodun kendisi yeni programa ortam değişkeniyle verilir."""
     s = SESSIONS.get(token)
     if not s:
         return None
     kod = secrets.token_urlsafe(32)
-    tmp = DEVIR_DOSYASI + ".tmp"
+    dosya = dosya or DEVIR_DOSYASI
+    tmp = dosya + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"kod_hash": sha256(kod), "pid": s["pid"], "son": s["son"], "bitis": time.time() + DEVIR_SURESI}, f)
-    os.replace(tmp, DEVIR_DOSYASI)
+    os.replace(tmp, dosya)
     return kod
 
 
@@ -2020,13 +2032,17 @@ def api_devir(ctx, con):
     return {"ok": True}
 
 
-def _programi_yeniden_ac(devir_kodu=None):
+def _programi_yeniden_ac(devir_kodu=None, deneme=None):
     import subprocess
     bayrak = 0x00000008 if os.name == "nt" else 0  # DETACHED_PROCESS
     # Yeni exe kendi dosyalarını yeniden açsın (eski sürümün geçici klasörünü kullanmasın)
     env = {k: v for k, v in os.environ.items() if not (k.startswith("_PYI") or k.startswith("_MEIPASS"))}
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     env.pop("VERESIYE_DEVIR", None)
+    if deneme is not None:
+        env.pop("VERESIYE_DENEME", None)
+        if deneme:
+            env["VERESIYE_DENEME"] = "1"
     if devir_kodu:
         env["VERESIYE_DEVIR"] = devir_kodu
     subprocess.Popen([EXE_YOLU, "--bekle"], cwd=os.path.dirname(EXE_YOLU), close_fds=True, creationflags=bayrak, env=env)
@@ -2070,6 +2086,89 @@ def api_yeniden_baslat(ctx, con):
     con.commit()
     _programi_yeniden_ac(_oturum_devri_hazirla(ctx["token"]))
     return {"ok": True}
+
+
+DENEME_ILACLAR = ["Parol 500 mg", "Majezik 100 mg", "Augmentin BID 1000 mg", "Arveles 25 mg", "Coraspin 100 mg",
+                  "Glifor 1000 mg", "Concor 5 mg", "Lansor 30 mg", "Nexium 40 mg", "Beloc Zok 50 mg",
+                  "Dolorex", "Aferin Forte", "Calpol Şurup", "Cipro 500 mg", "Desal 40 mg", "Euthyrox 100 mcg",
+                  "Ventolin İnhaler", "Xyzal 5 mg", "Ator 20 mg", "Diovan 160 mg"]
+
+
+def deneme_verisi_olustur(gercek_con, adet=50):
+    """Deneme klasörüne sıfırdan bir veritabanı kurar: personel (aynı şifreler) + Nikan adına rastgele onaylı borçlar."""
+    import random
+    shutil.rmtree(DENEME_DIR, ignore_errors=True)
+    os.makedirs(DENEME_DIR, exist_ok=True)
+    with open(os.path.join(DENEME_DIR, "ayarlar.ini"), "w", encoding="utf-8") as f:
+        f.write(f"[genel]\neczane_adi = {CFG.get('genel', 'eczane_adi')}\n\n[sms]\nsaglayici = sahte\n\n[guncelleme]\notomatik = hayir\n")
+    c = sqlite3.connect(os.path.join(DENEME_DIR, "veresiye.db"))
+    c.row_factory = sqlite3.Row
+    try:
+        c.executescript(SEMA)
+        for p in gercek_con.execute("SELECT id, ad, pin_tuz, pin_hash, yonetici, aktif, olusturma FROM personel"):
+            c.execute("INSERT INTO personel(id, ad, pin_tuz, pin_hash, yonetici, aktif, olusturma) VALUES(?,?,?,?,?,?,?)", tuple(p))
+        pid = gercek_con.execute("SELECT id FROM personel WHERE aktif=1 AND yonetici=1 ORDER BY id LIMIT 1").fetchone()[0]
+        simdi_dt = datetime.now().astimezone()
+        hid = c.execute("INSERT INTO hasta(ad_soyad, telefon, olusturma, olusturan_id) VALUES(?,?,?,?)",
+                        ("Nikan (DENEME)", "5000000001", (simdi_dt - timedelta(days=200)).isoformat(timespec="seconds"), pid)).lastrowid
+        denetime_yaz(c, pid, "DENEME_ORTAMI_KURULDU", None, {"adet": adet})
+        zamanlar = sorted(simdi_dt - timedelta(days=random.uniform(1, 180)) for _ in range(adet))
+        for z in zamanlar:
+            zs = z.isoformat(timespec="seconds")
+            iid = c.execute("INSERT INTO islem(hasta_id, personel_id, olusturma, notlar) VALUES(?,?,?,?)",
+                            (hid, pid, zs, "DENEME KAYDI")).lastrowid
+            for ilac in random.sample(DENEME_ILACLAR, random.randint(1, 3)):
+                c.execute("INSERT INTO islem_kalem(islem_id, ilac_adi, adet) VALUES(?,?,?)", (iid, ilac, random.randint(1, 2)))
+            onay = (z + timedelta(minutes=random.randint(1, 5))).isoformat(timespec="seconds")
+            c.execute("UPDATE islem SET durum='onaylandi', onay_zamani=?, onaylayan_id=? WHERE id=?", (onay, pid, iid))
+            denetime_yaz(c, pid, "DENEME_KAYDI", iid, {"not": "Deneme için otomatik oluşturuldu, gerçek değil"})
+        c.commit()
+    finally:
+        c.close()
+
+
+@route("POST", "/api/deneme/ac", yonetici=True)
+def api_deneme_ac(ctx, con):
+    if DENEME:
+        raise ApiHata("Zaten deneme ortamındasınız.")
+    if not EXE_YOLU:
+        raise ApiHata("Deneme ortamı sadece exe programında açılabilir.")
+    deneme_verisi_olustur(con)
+    denetime_yaz(con, ctx["personel"]["id"], "DENEME_ORTAMINA_GECILDI", None, {})
+    con.commit()
+    try:
+        os.remove(DENEME_SIL_ISARETI)
+    except OSError:
+        pass
+    _programi_yeniden_ac(_oturum_devri_hazirla(ctx["token"], os.path.join(DENEME_DIR, "devir.json")), deneme=True)
+    return {"ok": True}
+
+
+@route("POST", "/api/deneme/kapat")
+def api_deneme_kapat(ctx, con):
+    if not DENEME:
+        raise ApiHata("Deneme ortamında değilsiniz.")
+    if not EXE_YOLU:
+        raise ApiHata("Program yeniden başlatılamıyor.")
+    with open(DENEME_SIL_ISARETI, "w", encoding="utf-8") as f:
+        f.write(simdi())
+    _programi_yeniden_ac(_oturum_devri_hazirla(ctx["token"], os.path.join(ANA_VERI_DIR, "devir.json")), deneme=False)
+    return {"ok": True}
+
+
+def deneme_artiklarini_sil():
+    """Gerçek ortama dönüldüğünde deneme klasörünü siler (deneme programı kapandıktan sonra)."""
+    if DENEME or not os.path.exists(DENEME_SIL_ISARETI):
+        return
+    for _ in range(20):
+        shutil.rmtree(DENEME_DIR, ignore_errors=True)
+        if not os.path.exists(DENEME_DIR):
+            break
+        time.sleep(0.5)
+    try:
+        os.remove(DENEME_SIL_ISARETI)
+    except OSError:
+        pass
 
 
 @route("POST", "/api/guncelleme/geri_don", yonetici=True)
@@ -2148,6 +2247,7 @@ def main():
             time.sleep(2)
             return
         raise
+    threading.Thread(target=deneme_artiklarini_sil, daemon=True).start()
     threading.Thread(target=yedek_dongusu, daemon=True).start()
     threading.Thread(target=guncelleme_dongusu, daemon=True).start()
     threading.Thread(target=guncelleme_basarili, args=(adres,), daemon=True).start()

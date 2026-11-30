@@ -51,6 +51,7 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
 </style>
 </head>
 <body>
+<div id="denemeSerit" class="gizli" style="background:#b42318;color:#fff;text-align:center;padding:10px;font-weight:700;font-size:15px">DENEME ORTAMI: Buradaki kayıtlar gerçek değildir, SMS gitmez. Gerçek kayıtlarınıza dönmek için: Yönetim &gt; "Deneme'den çık". <button class="b" style="margin-left:10px" onclick="denemeKapat()">Deneme'den çık</button></div>
 <div id="testSerit" class="test-serit gizli">TEST MODU: SMS gerçekten gönderilmiyor, kod ekranda gösteriliyor. Gerçek kullanım için ayarlar.ini dosyasında SMS sağlayıcısını ayarlayın.</div>
 <div id="gunSerit" class="gizli" style="background:#dcfae6;color:#085d3a;text-align:center;padding:8px;font-weight:600;font-size:14px"></div>
 <header>
@@ -234,6 +235,18 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
     <p class="soluk" style="margin-top:8px">Program açılışta ve 10 dakikada bir kendiliğinden yeni sürüme bakar. Yeni sürüm indirilip doğrulanır, kayıtlarınıza dokunulmaz.
     Yeni sürüm açılamazsa program kendiliğinden eski sürüme döner.</p>
   </div>
+  <div class="kart" id="denemeKart">
+    <h2>Deneme ortamı</h2>
+    <div id="denemeAcAlan">
+      <p class="soluk">Programı denemek için gerçek kayıtlarınızdan tamamen ayrı bir deneme ortamı açar: "Nikan (DENEME)" adına rastgele 50 onaylı borç kaydı oluşturulur. Deneme ortamında SMS gitmez, kontör harcanmaz. Gerçek kayıtlarınıza dokunulmaz. Program kapanıp deneme ortamında yeniden açılır.</p>
+      <button class="b" onclick="denemeAc()">Deneme ortamını aç (50 deneme borcu)</button>
+    </div>
+    <div id="denemeKapatAlan" class="gizli">
+      <p class="soluk">Şu an deneme ortamındasınız. Çıkınca bütün deneme kayıtları silinir ve program gerçek kayıtlarınızla yeniden açılır.</p>
+      <button class="b tehlike" onclick="denemeKapat()">Deneme'den çık ve deneme kayıtlarını sil</button>
+    </div>
+    <div id="denemeMesaj"></div>
+  </div>
   <div class="kart">
     <h2>Eski kayıtları bul</h2>
     <p class="soluk">Programı daha önce başka bir klasörden kullandıysanız oradaki kayıtları bulup buraya alır. Eski dosya silinmez, sadece kopyalanır.</p>
@@ -282,7 +295,7 @@ const gizle = id => $(id).classList.add('gizli');
 const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
 const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
-const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
+const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
 
 async function api(yol, veri) {
   const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(veri)};
@@ -302,7 +315,9 @@ async function baslat() {
   }
   DURUM = await api('/api/durum');
   $('baslik').textContent = DURUM.eczane_adi + ' · Veresiye Onay';
-  $('testSerit').classList.toggle('gizli', !DURUM.test_modu);
+  $('denemeSerit').classList.toggle('gizli', !DURUM.deneme);
+  $('testSerit').classList.toggle('gizli', !DURUM.test_modu || DURUM.deneme);
+  if ($('denemeKart')) { $('denemeAcAlan').classList.toggle('gizli', !!DURUM.deneme); $('denemeKapatAlan').classList.toggle('gizli', !DURUM.deneme); }
   ['kurulum','giris','s-yeni','s-kayitlar','s-hastalar','s-yonetim'].forEach(gizle); gizle('menu');
   $('kullaniciAlan').innerHTML = '';
   if (DURUM.kurulum_gerekli) { goster('kurulum'); $('kAd').focus(); eskiAra('eskiKurulumIc', true); return; }
@@ -352,6 +367,16 @@ async function gunKontrol() {
 async function yenidenBaslat() {
   if (ISLEM_ID) return alert('Önce yarım kalan veresiye işlemini bitirin.');
   try { await api('/api/guncelleme/yeniden_baslat', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Program yeni sürümle yeniden açılıyor…</p>'; }
+  catch (e) { alert(e.message); }
+}
+async function denemeAc() {
+  if (!confirm('Deneme ortamı açılsın mı? Program kapanıp deneme kayıtlarıyla yeniden açılacak. Gerçek kayıtlarınız etkilenmez.')) return;
+  try { await api('/api/deneme/ac', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Deneme ortamı açılıyor… Pencere birkaç saniye içinde yeniden açılacak.</p>'; }
+  catch (e) { mesaj('denemeMesaj', 'hata', e.message); }
+}
+async function denemeKapat() {
+  if (!confirm("Deneme'den çıkılsın mı? Bütün deneme kayıtları silinecek ve program gerçek kayıtlarınızla açılacak.")) return;
+  try { await api('/api/deneme/kapat', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Gerçek kayıtlarınıza dönülüyor… Pencere birkaç saniye içinde yeniden açılacak.</p>'; }
   catch (e) { alert(e.message); }
 }
 async function geriDon() {
