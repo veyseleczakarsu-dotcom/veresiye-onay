@@ -365,14 +365,30 @@ function hlGecikmeli() { clearTimeout(hlZaman); hlZaman = setTimeout(hastalariGe
 async function hastalariGetir() {
   const l = await api(`/api/hastalar?tum=1&q=${encodeURIComponent($('hlAra').value.trim())}`);
   HL = $('hlPasif').checked ? l : l.filter(h => h.aktif);
-  $('hlTablo').innerHTML = HL.map((h, i) => `<tr style="${h.aktif ? '' : 'opacity:.6'}">
-    <td><b>${esc(h.ad_soyad)}</b></td><td>${esc(h.telefon_g)}</td><td>${esc(h.tc_kimlik || '-')}</td>
+  $('hlTablo').innerHTML = HL.map((h, i) => `<tr style="cursor:pointer;${h.aktif ? '' : 'opacity:.6'}" title="Tıklayın: bu hastanın tüm kayıtları" onclick="if(!event.target.closest('button'))hastaKayitlari(${i})">
+    <td><b style="color:var(--ana,#0b6b4b);text-decoration:underline">${esc(h.ad_soyad)}</b></td><td>${esc(h.telefon_g)}</td><td>${esc(h.tc_kimlik || '-')}</td>
     <td>${h.islem_sayisi} işlem${h.acik_borc ? ` · <span class="etiket e-acik">${h.acik_borc} açık</span>` : ''}</td>
     <td>${h.aktif ? 'Aktif' : '<span class="etiket e-iptal">Pasif</span>'}</td>
-    <td style="white-space:nowrap"><button class="b" onclick="hastaDuzeltAc(${i})">Düzelt</button>
+    <td style="white-space:nowrap"><button class="b birincil" onclick="hastaKayitlari(${i})">Kayıtları</button> <button class="b" onclick="hastaDuzeltAc(${i})">Düzelt</button>
       ${h.aktif ? (h.islem_sayisi ? `<button class="b tehlike" onclick="hastaPasif(${i})">Pasife al</button>` : `<button class="b tehlike" onclick="hastaSil(${i})">Sil</button>`)
                 : `<button class="b" onclick="hastaAktifEt(${i})">Aktif yap</button>`}</td></tr>`).join('')
     || '<tr><td colspan="6" class="soluk">Hasta bulunamadı.</td></tr>';
+}
+let HK_HASTA = null, DETAY_GERI = null;
+async function hastaKayitlari(i) {
+  if (i !== undefined) HK_HASTA = HL[i];
+  const h = HK_HASTA;
+  const l = await api(`/api/islemler?durum=hepsi&hasta_id=${h.id}`);
+  const acik = l.filter(x => x.durum === 'onaylandi' && !x.odeme_zamani).length;
+  $('modalIc').innerHTML = `<div class="satir"><h2 style="margin:0">${esc(h.ad_soyad)}</h2><span style="margin-left:auto"></span><button class="b" onclick="modalKapat()">Kapat</button></div>
+    <p class="soluk">${esc(h.telefon_g)}${h.tc_kimlik ? ' · T.C. ' + esc(h.tc_kimlik) : ''} · ${l.length} kayıt${acik ? ` · <span class="etiket e-acik">${acik} açık borç</span>` : ''}</p>
+    <table><tr><th>No</th><th>Alım</th><th>İlaçlar</th><th>Durum</th><th></th></tr>
+    ${l.map(x => `<tr><td>${x.id}</td><td style="white-space:nowrap">${tarih(x.olusturma)}</td>
+      <td>${x.kalemler.map(k => esc(k.ilac_adi) + (k.adet>1?` ×${k.adet}`:'')).join('<br>')}</td>
+      <td>${durumEtiket(x)}</td>
+      <td style="white-space:nowrap">${x.durum==='onaylandi' && !x.odeme_zamani ? `<button class="b birincil" onclick="borctanDus(${x.id}, hastaKayitlari)">Borçtan düş</button> `:''}<button class="b" onclick="DETAY_GERI=hastaKayitlari;detay(${x.id})">Detay</button></td></tr>`).join('')
+      || '<tr><td colspan="5" class="soluk">Bu hastanın kaydı yok.</td></tr>'}</table>`;
+  goster('modal');
 }
 async function hastaDuzeltAc(i) {
   const h = HL[i];
@@ -619,7 +635,9 @@ async function kayitlariGetir() {
       ${i.durum==='onaylandi' && !i.odeme_zamani ? `<button class="b birincil" onclick="borctanDus(${i.id})">Borçtan düş</button>`:''}</td></tr>`).join('')
     || '<tr><td colspan="7" class="soluk">Kayıt yok.</td></tr>';
 }
-function borctanDus(id) {
+let ODEME_SONRA = null;
+function borctanDus(id, sonra) {
+  ODEME_SONRA = sonra || null;
   $('odBilgi').textContent = `İşlem no ${id}. Ödeme türünü seçin. Kaydedince hastaya bilgi SMS'i gider.`;
   document.querySelector('input[name=odTur][value=tam]').checked = true;
   $('odNot').value = ''; $('odTutar').value = ''; gizle('odTutarAlan'); mesaj('odMesaj');
@@ -632,7 +650,8 @@ function borctanDus(id) {
     const tur = document.querySelector('input[name=odTur]:checked').value;
     try {
       const r = await api(`/api/islem/${id}/${tur === 'tam' ? 'odendi' : 'kismi_odeme'}`, {not: $('odNot').value, tutar: $('odTutar').value});
-      kayitlariGetir(); if (!$('modal').classList.contains('gizli')) detay(id);
+      kayitlariGetir();
+      if (ODEME_SONRA) { ODEME_SONRA(); hastalariGetir(); } else if (!$('modal').classList.contains('gizli')) detay(id);
       gizle('odKaydet'); $('odKapat').textContent = 'Kapat';
       const s = r.sms;
       $('odMesaj').innerHTML = `<div class="mesaj m-ok"><b>Kaydedildi.</b>${r.tutar ? ' Kısmi ödeme: ' + esc(r.tutar) + '.' : ''}</div>`
@@ -660,7 +679,8 @@ async function gaOnayla(id) {
 }
 async function detay(id) {
   const d = await api('/api/islem/' + id);
-  $('modalIc').innerHTML = `<div class="satir"><h2 style="margin:0">İşlem #${d.id}</h2><span style="margin-left:auto"></span>
+  $('modalIc').innerHTML = (DETAY_GERI ? `<p style="margin:0 0 8px"><button class="b" onclick="DETAY_GERI=null;hastaKayitlari()">&larr; Hastanın kayıtlarına dön</button></p>` : '')
+    + `<div class="satir"><h2 style="margin:0">İşlem #${d.id}</h2><span style="margin-left:auto"></span>
       <a class="b" href="/belge/${d.id}" style="text-decoration:none;color:inherit">Belge / yazdır</a>
       <button class="b" onclick="modalKapat()">Kapat</button></div>
     <p><b>${esc(d.ad_soyad)}</b> · ${esc(d.telefon_g)}</p>
@@ -687,7 +707,7 @@ async function detay(id) {
       <div id="gaMesaj"></div></div>`:''}`;
   goster('modal');
 }
-function modalKapat() { gizle('modal'); if (!$('s-kayitlar').classList.contains('gizli')) kayitlariGetir(); }
+function modalKapat() { gizle('modal'); DETAY_GERI = null; if (!$('s-kayitlar').classList.contains('gizli')) kayitlariGetir(); if (!$('s-hastalar').classList.contains('gizli')) hastalariGetir(); }
 async function detayOnayla(id) {
   try { await api(`/api/islem/${id}/onayla`, {kod: $('dKod').value.trim()}); detay(id); }
   catch (e) { mesaj('dMesaj','hata',e.message); }
