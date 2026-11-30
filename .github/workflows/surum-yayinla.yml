@@ -48,8 +48,8 @@ jobs:
         shell: pwsh
         run: |
           python -c "import ast; ast.parse(open('app.py', encoding='utf-8').read())"
-          python -m pip install --upgrade pip
-          python -m pip install pyinstaller pywebview
+          # sürümler sabit: yayınlanan exe'ye habersiz yeni paket sürümü girmesin
+          python -m pip install "pyinstaller==6.22.3" "pywebview==6.2.1"
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name VeresiyeOnay `
             --add-data "arayuz;arayuz" --add-data "surum.txt;." app.py
 

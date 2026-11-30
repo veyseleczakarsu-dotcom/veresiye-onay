@@ -309,10 +309,10 @@ const gizle = id => $(id).classList.add('gizli');
 const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
 const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
-const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',YEDEKTEN_GERI_YUKLENDI:'Yedekten geri yüklendi',EK_YEDEK_KLASORU:'İkinci yedek yeri ayarlandı',KISMI_ODEME_GERI_ALINDI:'Kısmi ödeme geri alındı (hasta onayladı)',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
+const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',YEDEKTEN_GERI_YUKLENDI:'Yedekten geri yüklendi',EK_YEDEK_KLASORU:'İkinci yedek yeri ayarlandı',KISMI_ODEME_GERI_ALINDI:'Kısmi ödeme geri alındı (hasta onayladı)',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi',ILAC_ADI_DEGISTI:'İlaç adı değiştirildi',ILAC_EKLENDI:'Yeni ilaç barkodu',HATALI_GIRIS:'Hatalı şifre denemesi'};
 
 async function api(yol, veri) {
-  const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(veri)};
+  const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json', 'X-Veresiye':'1'}, body: JSON.stringify(veri)};
   const r = await fetch(yol, opt);
   const j = await r.json().catch(() => ({hata: 'Sunucu yanıt vermedi'}));
   if (r.status === 401 && DURUM && DURUM.personel && yol !== '/api/giris') { baslat(); }
@@ -332,7 +332,8 @@ async function baslat() {
   $('denemeSerit').classList.toggle('gizli', !DURUM.deneme);
   const sg = DURUM.db_saglik || {};
   const sgSorun = sg.dosya && sg.dosya !== 'ok' ? 'UYARI: Kayıt dosyasında bozulma bulundu. Yönetim > Yedek bölümünden son sağlam yedeği geri yükleyin.'
-    : (sg.zincir_saglam === false ? 'UYARI: Denetim kayıtlarının zincirinde bozulma var; kayıtlar program dışından değiştirilmiş olabilir. Yönetim > Kayıt bütünlüğü.' : '');
+    : (sg.zincir_saglam === false ? 'UYARI: Denetim kayıtlarının zincirinde bozulma var; kayıtlar program dışından değiştirilmiş olabilir. Yönetim > Kayıt bütünlüğü.'
+    : (sg.anlam && (sg.anlam === true || sg.anlam.length) ? 'UYARI: Bazı kayıtların arkasında hasta onayı bulunamadı: ' + (Array.isArray(sg.anlam) ? sg.anlam.slice(0, 3).join(' ') : 'yönetici girişinde ayrıntı görünür.') : ''));
   $('saglikSerit').textContent = sgSorun; $('saglikSerit').classList.toggle('gizli', !sgSorun);
   $('testSerit').classList.toggle('gizli', !DURUM.test_modu || DURUM.deneme);
   if ($('denemeKart')) { $('denemeAcAlan').classList.toggle('gizli', !!DURUM.deneme); $('denemeKapatAlan').classList.toggle('gizli', !DURUM.deneme); }
@@ -389,12 +390,12 @@ async function yenidenBaslat() {
 }
 async function denemeAc() {
   if (!confirm('Deneme ortamı açılsın mı? Program kapanıp deneme kayıtlarıyla yeniden açılacak. Gerçek kayıtlarınız etkilenmez.')) return;
-  try { await api('/api/deneme/ac', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Deneme ortamı açılıyor… Pencere birkaç saniye içinde yeniden açılacak.</p>'; }
+  try { await api('/api/deneme/ac', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Deneme ortamı açılıyor… Pencere birkaç saniye içinde yeniden açılacak; kendi şifrenizle giriş yapın.</p>'; }
   catch (e) { mesaj('denemeMesaj', 'hata', e.message); }
 }
 async function denemeKapat() {
   if (!confirm("Deneme'den çıkılsın mı? Bütün deneme kayıtları silinecek ve program gerçek kayıtlarınızla açılacak.")) return;
-  try { await api('/api/deneme/kapat', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Gerçek kayıtlarınıza dönülüyor… Pencere birkaç saniye içinde yeniden açılacak.</p>'; }
+  try { await api('/api/deneme/kapat', {}); document.body.innerHTML = '<p style="padding:40px;font-size:18px">Gerçek kayıtlarınıza dönülüyor… Pencere birkaç saniye içinde yeniden açılacak; şifrenizle giriş yapın.</p>'; }
   catch (e) { alert(e.message); }
 }
 async function yedekDurum() {
@@ -402,7 +403,8 @@ async function yedekDurum() {
     const r = await api('/api/yedekler'); $('ekKlasor').value = r.ek_klasor || '';
     $('ekDurum').innerHTML = !r.ek_klasor ? '<span style="color:var(--uyari)">İkinci yedek yeri ayarlanmamış.</span>'
       : (r.ek_durum.hata ? `<span style="color:var(--hata)">Son kopyalama başarısız: ${esc(r.ek_durum.hata)}</span>`
-      : (r.ek_durum.son ? `Son kopya: ${tarih(r.ek_durum.son)}` : 'Ayarlı. İlk kopya bir sonraki yedekte alınacak.'));
+      : (r.ek_durum.son ? `Son kopya: ${tarih(r.ek_durum.son)}` : 'Ayarlı. İlk kopya bir sonraki yedekte alınacak.'))
+      + (r.yedek_hata ? `<br><span style="color:var(--hata)">Son yedek alınamadı: ${esc(r.yedek_hata)}</span>` : '');
     return r;
   } catch (e) {}
 }
@@ -413,13 +415,22 @@ async function ekKlasorKaydet() {
 async function yedekleriGetir() {
   const r = await yedekDurum(); if (!r) return;
   $('yedekListe').innerHTML = r.yedekler.length ? `<table><tr><th>Yedek zamanı</th><th>Yer</th><th>Hasta / işlem</th><th></th></tr>${r.yedekler.map((y, i) =>
-    `<tr><td>${esc(y.ad.replace(/veresiye_(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)(_\d+)?\.db/, '$3.$2.$1 $4:$5:$6'))}</td><td>${esc(y.yer)}</td><td>${y.hasta ?? '-'} / ${y.islem ?? '-'}</td>
+    `<tr><td>${esc(y.ad.replace(/^(veresiye|geriyukleme_oncesi)_(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)(_\d+)?\.db$/, '$4.$3.$2 $5:$6:$7'))}${y.geri_yukleme_oncesi ? '<div class="soluk">Geri yüklemeden hemen önceki hâl</div>' : ''}</td><td>${esc(y.yer)}</td><td>${y.hasta ?? '-'} / ${y.islem ?? '-'}</td>
      <td><button class="b tehlike" onclick="yedekYukle(${i})">Geri yükle</button></td></tr>`).join('')}</table>` : '<p class="soluk">Yedek bulunamadı.</p>';
   window.YEDEKLER = r.yedekler;
 }
 async function yedekYukle(i) {
   const y = window.YEDEKLER[i];
-  if (!confirm(`Kayıtlar ${y.ad} yedeğindeki hâline döndürülecek. Bu yedekten SONRA yapılan kayıtlar geri yüklenen dosyada olmayacak (şimdiki hâlin yedeği alınır). Devam edilsin mi?`)) return;
+  let f;
+  try { f = await api('/api/yedek_karsilastir', {yol: y.yol}); } catch (e) { return alert(e.message); }
+  const kayip = [];
+  if (f.kaybolan_onayli.length) kayip.push(`${f.kaybolan_onayli.length} onaylı veresiye kaybolacak (no: ${f.kaybolan_onayli.slice(0, 20).join(', ')}${f.kaybolan_onayli.length > 20 ? '…' : ''})`);
+  if (f.odeme_durumu_degisen.length) kayip.push(`${f.odeme_durumu_degisen.length} veresiyenin ödeme durumu eski hâline dönecek (no: ${f.odeme_durumu_degisen.slice(0, 20).join(', ')}${f.odeme_durumu_degisen.length > 20 ? '…' : ''})`);
+  if (f.kaybolan_kismi_odeme) kayip.push(`${f.kaybolan_kismi_odeme} kısmi ödeme kaydı kaybolacak`);
+  if (f.kaybolan_denetim_kaydi) kayip.push(`${f.kaybolan_denetim_kaydi} denetim kaydı geri yüklenen dosyada olmayacak`);
+  if (!confirm(`Kayıtlar ${y.ad} yedeğindeki hâline döndürülecek.\n\n` + (kayip.length ? 'Şimdiki kayıtlara göre:\n- ' + kayip.join('\n- ') : 'Şimdiki kayıtlardan kaybolacak bir şey görünmüyor.')
+    + `\n\nŞimdiki hâlin yedeği "Geri yüklemeden hemen önceki hâl" adıyla saklanır ve hiç silinmez; gerekirse ona geri dönebilirsiniz. Devam edilsin mi?`)) return;
+  if (kayip.length && prompt('Onaylı kayıtlar ya da ödemeler etkilenecek. Emin misiniz? Devam etmek için GERİ YÜKLE yazın:') !== 'GERİ YÜKLE') return;
   try { await api('/api/yedek_geri_yukle', {yol: y.yol}); alert('Yedek geri yüklendi. Lütfen tekrar giriş yapın.'); location.reload(); }
   catch (e) { alert(e.message); }
 }
@@ -630,7 +641,11 @@ async function eskiBirlestir(yol, alan) {
   if (!confirm('Bu dosyadaki hastalar ve veresiyeler şu anki kayıtlara eklensin mi? Hiçbir kayıt silinmez.')) return;
   try {
     const r = await api('/api/eski_kayit_birlestir', {yol});
-    alert(`Eklendi: ${r.islem} veresiye işlemi, ${r.yeni_hasta} yeni hasta.` + (r.kaynak_zincir_saglam ? '' : ' UYARI: o dosyanın kayıt zinciri bozuk bulundu, belgede belirtilecek.'));
+    alert(`Eklendi: ${r.islem} veresiye işlemi, ${r.yeni_hasta} yeni hasta, ${r.kismi_odeme} kısmi ödeme.`
+      + (r.atlanan_onceden_eklenmis ? ` Daha önce eklenmiş ${r.atlanan_onceden_eklenmis} işlem atlandı.` : '')
+      + (r.sms_kaniti_olmayan ? ` DİKKAT: ${r.sms_kaniti_olmayan} onaylı kaydın gerçek SMS onayı yok (test modunda yapılmış ya da kodsuz); bunlar listede işaretli görünür.` : '')
+      + (r.isim_farkli_eslesen && r.isim_farkli_eslesen.length ? ` Aynı telefonla farklı adla eşleşen hastalar: ${r.isim_farkli_eslesen.join('; ')}` : '')
+      + ' Aktarılan personel giriş yapamaz; gerekirse Yönetim > Personel bölümünden şifre verip aktif yapın.');
     eskiAra(alan);
   } catch (e) { mesaj(alan, 'hata', e.message); }
 }
@@ -783,6 +798,11 @@ function kayitGecikmeli() { clearTimeout(kayitZaman); kayitZaman = setTimeout(ka
 function durumEtiket(i) {
   if (i.durum === 'iptal') return '<span class="etiket e-iptal">İptal</span>';
   if (i.durum === 'bekliyor') return '<span class="etiket e-bekliyor">Onay bekliyor</span>';
+  const kanit = i.kanit === 'test' ? ' <span class="etiket e-iptal" title="SMS gerçekten gitmedi">TEST · ispat yok</span>'
+    : (i.kanit === 'yok' ? ' <span class="etiket e-iptal" title="Başka dosyadan aktarıldı, kullanılmış SMS kodu yok">SMS kanıtı yok</span>' : '');
+  return durumEtiket_(i) + kanit;
+}
+function durumEtiket_(i) {
   if (i.odeme_zamani) return `<span class="etiket e-odendi">Borçtan düşüldü</span><div class="soluk">${tarih(i.odeme_zamani)} · ${esc(i.odeme_personel_adi)}</div>`;
   const k = (i.kismi_odemeler || []).filter(x => !x.iptal_zamani);
   return `<span class="etiket e-acik">Açık borç</span><div class="soluk">Onay: ${tarih(i.onay_zamani)}</div>`
@@ -853,7 +873,7 @@ async function detay(id) {
     <p><b>${esc(d.ad_soyad)}</b> · ${esc(d.telefon_g)}</p>
     <p>${durumEtiket(d)}</p>
     <p class="soluk">Açan: ${esc(d.personel_adi)} (${tarih(d.olusturma)})${d.onaylayan_adi ? ` · Kodu giren: ${esc(d.onaylayan_adi)}`:''}${d.notlar ? ` · Not: ${esc(d.notlar)}`:''}${d.odeme_notu ? ` · Ödeme notu: ${esc(d.odeme_notu)}`:''}</p>
-    <table><tr><th>İlaç</th><th>Barkod</th><th>Adet</th></tr>${d.kalemler.map(k => `<tr><td>${esc(k.ilac_adi)}</td><td>${esc(k.barkod||'-')}</td><td>${k.adet}</td></tr>`).join('')}</table>
+    <table><tr><th>İlaç</th><th>Barkod</th><th>Adet</th></tr>${d.kalemler.map(k => `<tr><td>${esc(k.ilac_adi)}</td><td>${esc(k.barkod||'-')}</td><td>${esc(k.adet)}</td></tr>`).join('')}</table>
     <h2 style="margin-top:16px">Geçmiş</h2>
     <table>${d.denetim.map(r => `<tr><td style="white-space:nowrap">${tarih(r.zaman)}</td><td>${esc(OLAY[r.olay]||r.olay)}${r.ithal ? ' <span class="soluk">(eski dosyadan)</span>' : ''}</td><td>${esc(r.personel_adi||'-')}</td></tr>`).join('')}</table>
     ${d.durum==='bekliyor' ? `<div class="mesaj m-bilgi" style="margin-top:12px"><b>Bu işlem hastanın onayını bekliyor.</b> Hastanın telefonuna gelen kodu girin ya da yeni kod gönderin.
@@ -913,7 +933,8 @@ async function sifremiDegistir() {
   const yeni = prompt('Yeni şifre (4-8 rakam):', ''); if (!yeni) return;
   try { await api('/api/sifre_degistir', {eski, yeni}); alert('Şifreniz değiştirildi.'); } catch (e) { alert(e.message); }
 }
-async function zincirKontrol() { const r = await api('/api/denetim/dogrula'); mesaj('zMesaj', r.saglam ? 'ok' : 'hata', r.mesaj); }
+async function zincirKontrol() { const r = await api('/api/denetim/dogrula'); const a = r.anlam || [];
+  mesaj('zMesaj', r.saglam && !a.length ? 'ok' : 'hata', r.mesaj + (a.length ? ' Ancak: ' + a.join(' ') : ' Her onaylı kaydın ve ödemenin arkasında hastanın kod onayı var.')); }
 async function smsTest() {
   try { const r = await api('/api/sms_test', {telefon: $('stTel').value}); mesaj('stMesaj', r.basarili ? 'ok':'hata', (r.basarili ? 'Gönderildi. ' : 'Gönderilemedi. ') + 'Yanıt: ' + r.yanit); }
   catch (e) { mesaj('stMesaj','hata',e.message); }
