@@ -264,7 +264,7 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
   <p id="odBilgi" class="soluk"></p>
   <label style="display:block;margin:8px 0;padding:10px;border:1px solid var(--cizgi);border-radius:8px;cursor:pointer">
     <input type="radio" name="odTur" value="tam" checked> <b>Tamamı ödendi</b> <span class="soluk">(borçtan düşülür, kayıt kapanır)</span></label>
-  <label style="display:block;margin:8px 0;padding:10px;border:1px solid var(--cizgi);border-radius:8px;cursor:pointer">
+  <label id="odKismiSecenek" style="display:block;margin:8px 0;padding:10px;border:1px solid var(--cizgi);border-radius:8px;cursor:pointer">
     <input type="radio" name="odTur" value="kismi"> <b>Kısmi ödeme</b> <span class="soluk">(borç açık kalır, ödenen tutar kaydedilir)</span></label>
   <p id="odTutarAlan" class="gizli"><input id="odTutar" inputmode="decimal" style="width:200px" placeholder="Ödenen tutar, ör. 150"> TL</p>
   <p><input id="odNot" style="width:100%" placeholder='Not (isteğe bağlı, ör. "nakit")'></p>
@@ -382,13 +382,45 @@ async function hastaKayitlari(i) {
   const acik = l.filter(x => x.durum === 'onaylandi' && !x.odeme_zamani).length;
   $('modalIc').innerHTML = `<div class="satir"><h2 style="margin:0">${esc(h.ad_soyad)}</h2><span style="margin-left:auto"></span><button class="b" onclick="modalKapat()">Kapat</button></div>
     <p class="soluk">${esc(h.telefon_g)}${h.tc_kimlik ? ' · T.C. ' + esc(h.tc_kimlik) : ''} · ${l.length} kayıt${acik ? ` · <span class="etiket e-acik">${acik} açık borç</span>` : ''}</p>
-    <table><tr><th>No</th><th>Alım</th><th>İlaçlar</th><th>Durum</th><th></th></tr>
-    ${l.map(x => `<tr><td>${x.id}</td><td style="white-space:nowrap">${tarih(x.olusturma)}</td>
+    ${acik > 1 ? `<div class="satir" style="margin:6px 0 10px"><label><input type="checkbox" id="hkTumu" onchange="document.querySelectorAll('.hkSec').forEach(c => c.checked = this.checked); hkSay()"> <b>Tüm açık borçları seç</b></label>
+      <button class="b birincil" id="hkTopluBtn" onclick="topluDus()" disabled>Seçilenleri borçtan düş</button></div>` : ''}
+    <table><tr>${acik > 1 ? '<th></th>' : ''}<th>No</th><th>Alım</th><th>İlaçlar</th><th>Durum</th><th></th></tr>
+    ${l.map(x => `<tr>${acik > 1 ? `<td>${x.durum==='onaylandi' && !x.odeme_zamani ? `<input type="checkbox" class="hkSec" value="${x.id}" onchange="hkSay()" style="width:20px;height:20px">` : ''}</td>` : ''}<td>${x.id}</td><td style="white-space:nowrap">${tarih(x.olusturma)}</td>
       <td>${x.kalemler.map(k => esc(k.ilac_adi) + (k.adet>1?` ×${k.adet}`:'')).join('<br>')}</td>
       <td>${durumEtiket(x)}</td>
       <td style="white-space:nowrap">${x.durum==='onaylandi' && !x.odeme_zamani ? `<button class="b birincil" onclick="borctanDus(${x.id}, hastaKayitlari)">Borçtan düş</button> `:''}<button class="b" onclick="DETAY_GERI=hastaKayitlari;detay(${x.id})">Detay</button></td></tr>`).join('')
       || '<tr><td colspan="5" class="soluk">Bu hastanın kaydı yok.</td></tr>'}</table>`;
   goster('modal');
+}
+function hkSecili() { return [...document.querySelectorAll('.hkSec:checked')].map(c => +c.value); }
+function hkSay() {
+  const n = hkSecili().length, b = $('hkTopluBtn');
+  if (!b) return;
+  b.disabled = !n; b.textContent = n ? `Seçilen ${n} kaydı borçtan düş` : 'Seçilenleri borçtan düş';
+  const t = $('hkTumu'), hepsi = document.querySelectorAll('.hkSec').length;
+  if (t) t.checked = n === hepsi;
+}
+function topluDus() {
+  const ids = hkSecili();
+  if (!ids.length) return;
+  ODEME_SONRA = hastaKayitlari;
+  $('odBilgi').textContent = `${ids.length} kayıt (no: ${ids.join(', ')}) "Tamamı ödendi" olarak borçtan düşülecek. Hastaya tek bilgi SMS'i gider.`;
+  document.querySelector('input[name=odTur][value=tam]').checked = true;
+  gizle('odKismiSecenek'); gizle('odTutarAlan'); $('odNot').value = ''; mesaj('odMesaj');
+  goster('odKaydet'); $('odKapat').textContent = 'Vazgeç';
+  $('odKaydet').onclick = async () => {
+    try {
+      const r = await api('/api/toplu_odendi', {islem_ids: ids, not: $('odNot').value});
+      kayitlariGetir(); hastaKayitlari(); hastalariGetir();
+      gizle('odKaydet'); $('odKapat').textContent = 'Kapat';
+      const s = r.sms;
+      $('odMesaj').innerHTML = `<div class="mesaj m-ok"><b>Kaydedildi.</b> ${r.adet} kayıt borçtan düşüldü.</div>`
+        + (s.gonderildi
+          ? `<div class="mesaj m-bilgi">Hastaya (${esc(s.telefon)}) giden SMS:<br><i>${esc(s.mesaj)}</i></div>`
+          : `<div class="mesaj m-hata">Kayıtlar borçtan düşüldü ama bilgi SMS'i gönderilemedi: ${esc(s.hata || '')}</div>`);
+    } catch (e) { mesaj('odMesaj', 'hata', e.message); }
+  };
+  goster('odemeModal');
 }
 async function hastaDuzeltAc(i) {
   const h = HL[i];
@@ -641,7 +673,7 @@ function borctanDus(id, sonra) {
   $('odBilgi').textContent = `İşlem no ${id}. Ödeme türünü seçin. Kaydedince hastaya bilgi SMS'i gider.`;
   document.querySelector('input[name=odTur][value=tam]').checked = true;
   $('odNot').value = ''; $('odTutar').value = ''; gizle('odTutarAlan'); mesaj('odMesaj');
-  goster('odKaydet'); $('odKapat').textContent = 'Vazgeç';
+  goster('odKaydet'); goster('odKismiSecenek'); $('odKapat').textContent = 'Vazgeç';
   document.querySelectorAll('input[name=odTur]').forEach(x => x.onchange = () => {
     const kismi = document.querySelector('input[name=odTur]:checked').value === 'kismi';
     kismi ? (goster('odTutarAlan'), $('odTutar').focus()) : gizle('odTutarAlan');

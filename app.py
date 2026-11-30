@@ -1244,7 +1244,7 @@ def tutar_coz(metin):
     return f"{tam},{kurus} TL" if kurus != "00" else f"{tam} TL"
 
 
-def bilgi_sms(con, pid, islem, mesaj):
+def bilgi_sms(con, pid, islem, mesaj, ek=None):
     """Ödeme sonrası hastaya bilgi SMS'i. Gönderilemese de ödeme kaydı geçerli kalır."""
     hasta = con.execute("SELECT * FROM hasta WHERE id=?", (islem["hasta_id"],)).fetchone()
     try:
@@ -1253,9 +1253,9 @@ def bilgi_sms(con, pid, islem, mesaj):
         ok, ref, ham = False, "", str(e)
     if ok:
         denetime_yaz(con, pid, "BILGI_SMS_GONDERILDI", islem["id"],
-                     {"telefon": hasta["telefon"], "mesaj": mesaj, "saglayici_ref": ref})
+                     {"telefon": hasta["telefon"], "mesaj": mesaj, "saglayici_ref": ref, **(ek or {})})
     else:
-        denetime_yaz(con, pid, "SMS_GONDERILEMEDI", islem["id"], {"amac": "odeme_bilgisi", "mesaj": mesaj, "yanit": ham[:300]})
+        denetime_yaz(con, pid, "SMS_GONDERILEMEDI", islem["id"], {"amac": "odeme_bilgisi", "mesaj": mesaj, "yanit": ham[:300], **(ek or {})})
     con.commit()
     return {"gonderildi": ok, "mesaj": mesaj, "telefon": telefon_goster(hasta["telefon"]), "hata": None if ok else ham[:300]}
 
@@ -1298,6 +1298,42 @@ def api_odendi(ctx, con, iid):
     mesaj = (f"{CFG.get('genel', 'eczane_adi')}: {gun_g(islem['olusturma'])} tarihli veresiyeniz borctan dusulmustur. "
              f"Tesekkur ederiz.")
     return {"ok": True, "sms": bilgi_sms(con, pid, islem, mesaj)}
+
+
+@route("POST", "/api/toplu_odendi")
+def api_toplu_odendi(ctx, con):
+    """Bir hastanın seçilen açık borçlarını tek seferde 'Tamamı ödendi' yapar; hastaya tek bilgi SMS'i gider."""
+    pid = ctx["personel"]["id"]
+    try:
+        idler = sorted({int(x) for x in ctx["veri"].get("islem_ids") or []})
+    except (TypeError, ValueError):
+        raise ApiHata("Geçersiz seçim.")
+    if not idler:
+        raise ApiHata("Borçtan düşülecek kayıt seçin.")
+    islemler = [con.execute("SELECT * FROM islem WHERE id=?", (i,)).fetchone() for i in idler]
+    for i, x in zip(idler, islemler):
+        if not x or x["durum"] != "onaylandi":
+            raise ApiHata(f"{i} numaralı kayıt onaylanmış bir veresiye değil.")
+        if x["odeme_zamani"]:
+            raise ApiHata(f"{i} numaralı kayıt zaten borçtan düşülmüş.")
+    if len({x["hasta_id"] for x in islemler}) != 1:
+        raise ApiHata("Toplu borçtan düşmede bütün kayıtlar aynı hastanın olmalı.")
+    zaman = simdi()
+    notu = (ctx["veri"].get("not") or "").strip() or None
+    for x in islemler:
+        con.execute("UPDATE islem SET odeme_zamani=?, odeme_personel_id=?, odeme_notu=? WHERE id=?", (zaman, pid, notu, x["id"]))
+        denetime_yaz(con, pid, "BORCTAN_DUSULDU", x["id"], {"zaman": zaman, "not": notu, "toplu": idler})
+    con.commit()
+    eczane = CFG.get("genel", "eczane_adi")
+    if len(islemler) == 1:
+        mesaj = f"{eczane}: {gun_g(islemler[0]['olusturma'])} tarihli veresiyeniz borctan dusulmustur. Tesekkur ederiz."
+    else:
+        ilk = min(islemler, key=lambda x: x["olusturma"]); son = max(islemler, key=lambda x: x["olusturma"])
+        aralik = gun_g(ilk["olusturma"]) if gun_g(ilk["olusturma"]) == gun_g(son["olusturma"]) \
+            else f"{gun_g(ilk['olusturma'])} - {gun_g(son['olusturma'])}"
+        mesaj = (f"{eczane}: {aralik} tarihli {len(islemler)} adet veresiyeniz borctan dusulmustur. "
+                 f"Tesekkur ederiz.")
+    return {"ok": True, "adet": len(islemler), "sms": bilgi_sms(con, pid, islemler[0], mesaj, {"toplu": idler})}
 
 
 @route("POST", r"/api/islem/(\d+)/odeme_geri_al", yonetici=True)
