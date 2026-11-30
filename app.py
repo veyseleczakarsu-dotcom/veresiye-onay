@@ -272,6 +272,14 @@ CREATE TRIGGER IF NOT EXISTS kismi_odeme_degismez BEFORE UPDATE ON kismi_odeme
 CREATE TRIGGER IF NOT EXISTS kismi_odeme_silinmez BEFORE DELETE ON kismi_odeme
   BEGIN SELECT RAISE(ABORT, 'Kismi odeme kaydi silinemez'); END;
 
+-- Borçtan düşme / düzeltme talepleri: hasta SMS koduyla onaylamadan hiçbir ödeme yazılmaz
+CREATE TABLE IF NOT EXISTS odeme_talep(
+  id INTEGER PRIMARY KEY, hasta_id INTEGER NOT NULL REFERENCES hasta(id), personel_id INTEGER, olusturma TEXT NOT NULL,
+  plan TEXT NOT NULL, telefon TEXT NOT NULL, mesaj TEXT, kod_tuz TEXT NOT NULL, kod_hash TEXT NOT NULL,
+  gonderim_ts REAL NOT NULL, son_gecerlilik_ts REAL NOT NULL, sms_sayisi INTEGER NOT NULL DEFAULT 1,
+  deneme INTEGER NOT NULL DEFAULT 0, durum TEXT NOT NULL DEFAULT 'aktif', saglayici TEXT, saglayici_ref TEXT,
+  onay_zamani TEXT);
+
 -- Borçtan düşmeyi geri almak için hastaya giden onay kodları
 CREATE TABLE IF NOT EXISTS geri_alma_kod(
   id INTEGER PRIMARY KEY, islem_id INTEGER NOT NULL REFERENCES islem(id), sebep TEXT NOT NULL, telefon TEXT NOT NULL,
@@ -1277,115 +1285,184 @@ def bilgi_sms(con, pid, islem, mesaj, ek=None):
     return {"gonderildi": ok, "mesaj": mesaj, "telefon": telefon_goster(hasta["telefon"]), "hata": None if ok else ham[:300]}
 
 
-@route("POST", r"/api/islem/(\d+)/kismi_odeme")
-def api_kismi_odeme(ctx, con, iid):
-    """Kısmi ödeme kaydı: tutar yazılır, işlem açık borç olarak kalır, hastaya bilgi SMS'i gider."""
-    pid = ctx["personel"]["id"]
-    islem = con.execute("SELECT * FROM islem WHERE id=?", (int(iid),)).fetchone()
-    if not islem or islem["durum"] != "onaylandi":
-        raise ApiHata("Sadece onaylanmış veresiyelere kısmi ödeme girilebilir.")
-    if islem["odeme_zamani"]:
-        raise ApiHata("Bu veresiye zaten tamamen borçtan düşülmüş.")
-    tutar = tutar_coz(ctx["veri"].get("tutar"))
-    zaman = simdi()
-    notu = (ctx["veri"].get("not") or "").strip() or None
-    con.execute("INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar) VALUES(?,?,?,?,?)",
-                (islem["id"], zaman, pid, notu, tutar))
-    denetime_yaz(con, pid, "KISMI_ODEME", islem["id"], {"zaman": zaman, "tutar": tutar, "not": notu})
-    con.commit()
-    mesaj = (f"{CFG.get('genel', 'eczane_adi')}: {gun_g(islem['olusturma'])} tarihli veresiyeniz icin {tutar} "
-             f"kismi odemeniz alindi. Tesekkur ederiz.")
-    return {"ok": True, "tutar": tutar, "sms": bilgi_sms(con, pid, islem, mesaj)}
-
-
-@route("POST", r"/api/islem/(\d+)/odendi")
-def api_odendi(ctx, con, iid):
-    pid = ctx["personel"]["id"]
-    islem = con.execute("SELECT * FROM islem WHERE id=?", (int(iid),)).fetchone()
-    if not islem or islem["durum"] != "onaylandi":
-        raise ApiHata("Sadece onaylanmış veresiyeler borçtan düşülebilir.")
-    if islem["odeme_zamani"]:
-        raise ApiHata("Bu veresiye zaten borçtan düşülmüş.")
-    zaman = simdi()
-    notu = (ctx["veri"].get("not") or "").strip() or None
-    con.execute("UPDATE islem SET odeme_zamani=?, odeme_personel_id=?, odeme_notu=? WHERE id=?",
-                (zaman, pid, notu, islem["id"]))
-    denetime_yaz(con, pid, "BORCTAN_DUSULDU", islem["id"], {"zaman": zaman, "not": notu})
-    con.commit()
-    mesaj = (f"{CFG.get('genel', 'eczane_adi')}: {gun_g(islem['olusturma'])} tarihli veresiyeniz borctan dusulmustur. "
-             f"Tesekkur ederiz.")
-    return {"ok": True, "sms": bilgi_sms(con, pid, islem, mesaj)}
-
-
-@route("POST", "/api/toplu_odendi")
-def api_toplu_odendi(ctx, con):
-    """Bir hastanın seçilen açık borçlarını tek seferde işler: her kayıt 'tam' (borçtan düşülür) ya da
-    'kismi' (tutarlı kısmi ödeme). Hepsi doğrulanmadan hiçbiri yazılmaz. Hastaya tek bilgi SMS'i gider."""
-    pid = ctx["personel"]["id"]
-    v = ctx["veri"]
-    ham = v.get("kalemler")
-    if ham is None:  # eski biçim: sadece numaralar, hepsi tamamı ödendi
-        ham = [{"id": x, "tur": "tam"} for x in (v.get("islem_ids") or [])]
-    secim = {}
+def odeme_plani_coz(con, veri):
+    """Ekranda seçilen ödeme planını doğrular. kalemler: [{id, tur: tam|kismi, tutar}], geri_ac: [id] (düzeltme).
+    Hepsi aynı hastanın olmalı. Döner: (hasta_id, tamlar, kismiler{id: kuruş}, geri_aclar)."""
     try:
-        for k in ham:
-            secim[int(k["id"])] = (k.get("tur") or "tam", k.get("tutar"))
+        kalemler = [(int(k["id"]), k.get("tur") or "tam", k.get("tutar")) for k in (veri.get("kalemler") or [])]
+        geri_ac = sorted({int(x) for x in (veri.get("geri_ac") or [])})
     except (TypeError, ValueError, KeyError):
         raise ApiHata("Geçersiz seçim.")
-    if not secim:
-        raise ApiHata("Borçtan düşülecek kayıt seçin.")
-    idler = sorted(secim)
-    islemler = {}
-    for i in idler:
+    if not kalemler and not geri_ac:
+        raise ApiHata("Hiçbir kayıt seçilmedi.")
+    if len({k[0] for k in kalemler}) != len(kalemler) or set(geri_ac) & {k[0] for k in kalemler}:
+        raise ApiHata("Aynı kayıt iki kez seçilmiş.")
+    hastalar, tamlar, kismiler = set(), [], {}
+    for i, tur, tutar in kalemler:
         x = con.execute("SELECT * FROM islem WHERE id=?", (i,)).fetchone()
         if not x or x["durum"] != "onaylandi":
             raise ApiHata(f"{i} numaralı kayıt onaylanmış bir veresiye değil.")
         if x["odeme_zamani"]:
             raise ApiHata(f"{i} numaralı kayıt zaten borçtan düşülmüş.")
-        if secim[i][0] not in ("tam", "kismi"):
-            raise ApiHata("Geçersiz ödeme türü.")
-        islemler[i] = x
-    if len({x["hasta_id"] for x in islemler.values()}) != 1:
-        raise ApiHata("Toplu borçtan düşmede bütün kayıtlar aynı hastanın olmalı.")
-    kurus = {}
-    for i in idler:
-        if secim[i][0] == "kismi":
+        hastalar.add(x["hasta_id"])
+        if tur == "tam":
+            tamlar.append(i)
+        elif tur == "kismi":
             try:
-                kurus[i] = tutar_kurus(secim[i][1])
+                kismiler[i] = tutar_kurus(tutar)
             except ApiHata:
                 raise ApiHata(f"{i} numaralı kayıt için kısmi ödeme tutarını rakamla yazın (ör. 150 ya da 150,50).")
-    zaman = simdi()
-    notu = (v.get("not") or "").strip() or None
-    tamlar = [islemler[i] for i in idler if secim[i][0] == "tam"]
-    kismiler = [islemler[i] for i in idler if secim[i][0] == "kismi"]
-    for x in tamlar:
-        con.execute("UPDATE islem SET odeme_zamani=?, odeme_personel_id=?, odeme_notu=? WHERE id=?", (zaman, pid, notu, x["id"]))
-        denetime_yaz(con, pid, "BORCTAN_DUSULDU", x["id"], {"zaman": zaman, "not": notu, "toplu": idler})
-    for x in kismiler:
-        t = tutar_bicim(kurus[x["id"]])
-        con.execute("INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar) VALUES(?,?,?,?,?)",
-                    (x["id"], zaman, pid, notu, t))
-        denetime_yaz(con, pid, "KISMI_ODEME", x["id"], {"zaman": zaman, "tutar": t, "not": notu, "toplu": idler})
-    con.commit()
+        else:
+            raise ApiHata("Geçersiz ödeme türü.")
+    for i in geri_ac:
+        x = con.execute("SELECT * FROM islem WHERE id=?", (i,)).fetchone()
+        if not x or not x["odeme_zamani"]:
+            raise ApiHata(f"{i} numaralı kayıt borçtan düşülmemiş, geri açılamaz.")
+        hastalar.add(x["hasta_id"])
+    if len(hastalar) != 1:
+        raise ApiHata("Bütün kayıtlar aynı hastanın olmalı.")
+    return hastalar.pop(), sorted(tamlar), kismiler, geri_ac
 
-    def aralik(lst):
-        a, b = gun_g(min(x["olusturma"] for x in lst)), gun_g(max(x["olusturma"] for x in lst))
-        return a if a == b else f"{a} - {b}"
-    eczane = CFG.get("genel", "eczane_adi")
-    toplam = tutar_bicim(sum(kurus.values())) if kismiler else ""
-    if tamlar and kismiler:
-        mesaj = (f"{eczane}: {len(tamlar)} adet veresiyeniz borctan dusulmus, {len(kismiler)} adet veresiyeniz icin "
-                 f"toplam {toplam} kismi odemeniz alinmistir. Tesekkur ederiz.")
-    elif tamlar:
-        mesaj = (f"{eczane}: {aralik(tamlar)} tarihli veresiyeniz borctan dusulmustur. Tesekkur ederiz." if len(tamlar) == 1 else
-                 f"{eczane}: {aralik(tamlar)} tarihli {len(tamlar)} adet veresiyeniz borctan dusulmustur. Tesekkur ederiz.")
-    else:
-        mesaj = (f"{eczane}: {aralik(kismiler)} tarihli veresiyeniz icin {toplam} kismi odemeniz alindi. Tesekkur ederiz."
-                 if len(kismiler) == 1 else
-                 f"{eczane}: {len(kismiler)} adet veresiyeniz icin toplam {toplam} kismi odemeniz alinmistir. Tesekkur ederiz.")
-    ilk = islemler[idler[0]]
-    return {"ok": True, "adet": len(idler), "tam": len(tamlar), "kismi": len(kismiler), "toplam": toplam,
-            "sms": bilgi_sms(con, pid, ilk, mesaj, {"toplu": idler})}
+
+def odeme_sms_metni(eczane, tamlar, kismiler, geri_ac, kod):
+    """Hastaya giden onay SMS'i. Kısa tutulabiliyorsa kayıt numaraları da yazılır."""
+    no = lambda l: ", ".join(str(i) for i in l)
+    toplam = tutar_bicim(sum(kismiler.values())) if kismiler else ""
+    son = f"Onayliyorsaniz kodu eczane personeline soyleyin: {kod} . Kabul etmiyorsaniz soylemeyin."
+    parca = []
+    if geri_ac:
+        parca.append(f"tekrar acik borc yapilacak veresiye no: {no(geri_ac)}")
+    if tamlar:
+        parca.append(f"tamamen kapanacak veresiye no: {no(tamlar)}")
+    if kismiler:
+        parca.append("kismi odeme: " + ", ".join(f"no {i}: {tutar_bicim(k)}" for i, k in sorted(kismiler.items())))
+    uzun = f"{eczane}: Odemeniz icin {'; '.join(parca)}. {son}"
+    if len(uzun) <= 300:
+        return uzun
+    parca = []
+    if geri_ac:
+        parca.append(f"{len(geri_ac)} veresiye tekrar acik borc yapilacak")
+    if tamlar:
+        parca.append(f"{len(tamlar)} veresiye kapanacak")
+    if kismiler:
+        parca.append(f"{len(kismiler)} veresiyeye toplam {toplam} kismi odeme yazilacak")
+    return f"{eczane}: Odemeniz ile {', '.join(parca)}. {son}"
+
+
+def _odeme_kodu_gonder(con, talep_id, hasta, plan, pid):
+    kod = f"{secrets.randbelow(1_000_000):06d}"
+    tuz = secrets.token_hex(16)
+    kismiler = {int(k): v for k, v in plan["kismi"].items()}
+    mesaj = odeme_sms_metni(CFG.get("genel", "eczane_adi"), plan["tam"], kismiler, plan["geri_ac"], kod)
+    ok, ref, ham = sms_gonder(hasta["telefon"], mesaj)
+    if not ok:
+        denetime_yaz(con, pid, "SMS_GONDERILEMEDI", None, {"amac": "odeme_onayi", "hasta_id": hasta["id"], "yanit": ham[:300]})
+        con.commit()
+        raise ApiHata("SMS gönderilemedi: " + ham[:300], 502)
+    t = time.time()
+    maskeli = mesaj.replace(kod, "******")
+    return kod, tuz, t, ref, maskeli
+
+
+@route("POST", "/api/odeme_talep")
+def api_odeme_talep(ctx, con):
+    """Borçtan düşme / kısmi ödeme / düzeltme planını kaydeder ve hastaya özet + onay kodu gönderir.
+    Kod girilene kadar hiçbir kayıt değişmez."""
+    pid = ctx["personel"]["id"]
+    v = ctx["veri"]
+    hasta_id, tamlar, kismiler, geri_ac = odeme_plani_coz(con, v)
+    if geri_ac and not ctx["personel"]["yonetici"]:
+        raise ApiHata("Borçtan düşülmüş kaydı geri açmak için yönetici yetkisi gerekir.", 403)
+    hasta = con.execute("SELECT * FROM hasta WHERE id=?", (hasta_id,)).fetchone()
+    plan = {"tam": tamlar, "kismi": {str(i): k for i, k in kismiler.items()}, "geri_ac": geri_ac,
+            "not": (v.get("not") or "").strip() or None, "sebep": (v.get("sebep") or "").strip() or None}
+    if geri_ac and not plan["sebep"]:
+        raise ApiHata("Düzeltme sebebini yazın.")
+    con.execute("UPDATE odeme_talep SET durum='gecersiz' WHERE hasta_id=? AND durum='aktif'", (hasta_id,))
+    kod, tuz, t, ref, maskeli = _odeme_kodu_gonder(con, None, hasta, plan, pid)
+    tid = con.execute("INSERT INTO odeme_talep(hasta_id, personel_id, olusturma, plan, telefon, mesaj, kod_tuz, kod_hash,"
+                      " gonderim_ts, son_gecerlilik_ts, saglayici, saglayici_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (hasta_id, pid, simdi(), json.dumps(plan, ensure_ascii=False), hasta["telefon"], maskeli, tuz,
+                       sha256(tuz + kod), t, t + CFG.getint("sms", "kod_suresi_dakika") * 60,
+                       CFG.get("sms", "saglayici"), ref)).lastrowid
+    denetime_yaz(con, pid, "ODEME_ONAY_KODU_GONDERILDI", None,
+                 {"talep": tid, "hasta_id": hasta_id, "plan": plan, "mesaj": maskeli, "saglayici_ref": ref})
+    con.commit()
+    r = {"talep_id": tid, "telefon": telefon_goster(hasta["telefon"]), "mesaj": maskeli}
+    if test_modu():
+        r["test_kodu"] = kod
+    return r
+
+
+@route("POST", r"/api/odeme_talep/(\d+)/tekrar")
+def api_odeme_talep_tekrar(ctx, con, tid):
+    pid = ctx["personel"]["id"]
+    d = con.execute("SELECT * FROM odeme_talep WHERE id=?", (int(tid),)).fetchone()
+    if not d or d["durum"] == "kullanildi":
+        raise ApiHata("Bu ödeme zaten onaylanmış ya da bulunamadı.")
+    if time.time() - d["gonderim_ts"] < CFG.getint("sms", "tekrar_gonderme_bekleme_saniye"):
+        raise ApiHata("Yeni kod için biraz bekleyin.")
+    if d["sms_sayisi"] >= CFG.getint("sms", "islem_basina_en_fazla_sms"):
+        raise ApiHata("Bu ödeme için gönderilebilecek en fazla SMS sayısına ulaşıldı. Vazgeçip yeniden başlayın.")
+    hasta = con.execute("SELECT * FROM hasta WHERE id=?", (d["hasta_id"],)).fetchone()
+    plan = json.loads(d["plan"])
+    odeme_plani_coz(con, {"kalemler": [{"id": i, "tur": "tam"} for i in plan["tam"]] +
+                          [{"id": int(i), "tur": "kismi", "tutar": tutar_bicim(k)} for i, k in plan["kismi"].items()],
+                          "geri_ac": plan["geri_ac"]})  # kayıtlar bu arada değişmiş mi
+    con.execute("UPDATE odeme_talep SET durum='gecersiz' WHERE hasta_id=? AND durum='aktif' AND id<>?", (d["hasta_id"], d["id"]))
+    kod, tuz, t, ref, maskeli = _odeme_kodu_gonder(con, d["id"], hasta, plan, pid)
+    con.execute("UPDATE odeme_talep SET kod_tuz=?, kod_hash=?, gonderim_ts=?, son_gecerlilik_ts=?, sms_sayisi=sms_sayisi+1,"
+                " deneme=0, durum='aktif', saglayici_ref=?, mesaj=? WHERE id=?",
+                (tuz, sha256(tuz + kod), t, t + CFG.getint("sms", "kod_suresi_dakika") * 60, ref, maskeli, d["id"]))
+    denetime_yaz(con, pid, "ODEME_ONAY_KODU_GONDERILDI", None,
+                 {"talep": d["id"], "hasta_id": d["hasta_id"], "tekrar": True, "saglayici_ref": ref})
+    con.commit()
+    r = {"talep_id": d["id"], "telefon": telefon_goster(hasta["telefon"]), "mesaj": maskeli}
+    if test_modu():
+        r["test_kodu"] = kod
+    return r
+
+
+@route("POST", r"/api/odeme_talep/(\d+)/onayla")
+def api_odeme_talep_onayla(ctx, con, tid):
+    pid = ctx["personel"]["id"]
+    d = con.execute("SELECT * FROM odeme_talep WHERE id=?", (int(tid),)).fetchone()
+    if not d or d["durum"] != "aktif" or time.time() > d["son_gecerlilik_ts"]:
+        raise ApiHata("Geçerli bir kod yok. Kodu tekrar gönderin.")
+    kod = re.sub(r"\D", "", str(ctx["veri"].get("kod") or ""))
+    if not hmac.compare_digest(sha256(d["kod_tuz"] + kod), d["kod_hash"]):
+        deneme = d["deneme"] + 1
+        bitti = deneme >= CFG.getint("sms", "en_fazla_deneme")
+        con.execute("UPDATE odeme_talep SET deneme=?, durum=? WHERE id=?", (deneme, "gecersiz" if bitti else "aktif", d["id"]))
+        denetime_yaz(con, pid, "HATALI_KOD", None, {"amac": "odeme_onayi", "talep": d["id"], "deneme": deneme})
+        con.commit()
+        raise ApiHata("Kod hatalı." + (" Deneme hakkı bitti, kodu tekrar gönderin." if bitti else ""))
+    plan = json.loads(d["plan"])
+    kismiler = {int(i): k for i, k in plan["kismi"].items()}
+    odeme_plani_coz(con, {"kalemler": [{"id": i, "tur": "tam"} for i in plan["tam"]] +
+                          [{"id": i, "tur": "kismi", "tutar": tutar_bicim(k)} for i, k in kismiler.items()],
+                          "geri_ac": plan["geri_ac"]})  # kod beklerken kayıtlar değişmiş olabilir
+    zaman = simdi()
+    notu = plan.get("not")
+    con.execute("UPDATE odeme_talep SET durum='kullanildi', onay_zamani=? WHERE id=?", (zaman, d["id"]))
+    ortak = {"talep": d["id"], "hasta_kodla_onayladi": True, "saglayici_ref": d["saglayici_ref"]}
+    for i in plan["geri_ac"]:
+        x = con.execute("SELECT * FROM islem WHERE id=?", (i,)).fetchone()
+        con.execute("UPDATE islem SET odeme_zamani=NULL, odeme_personel_id=NULL, odeme_notu=NULL WHERE id=?", (i,))
+        denetime_yaz(con, pid, "BORCTAN_DUSME_GERI_ALINDI", i, {"onceki_odeme_zamani": x["odeme_zamani"],
+                     "onceki_odeme_notu": x["odeme_notu"], "sebep": plan.get("sebep"), "duzeltme": True, **ortak})
+    for i in plan["tam"]:
+        con.execute("UPDATE islem SET odeme_zamani=?, odeme_personel_id=?, odeme_notu=? WHERE id=?", (zaman, pid, notu, i))
+        denetime_yaz(con, pid, "BORCTAN_DUSULDU", i, {"zaman": zaman, "not": notu, **ortak})
+    for i, k in sorted(kismiler.items()):
+        t = tutar_bicim(k)
+        con.execute("INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar) VALUES(?,?,?,?,?)", (i, zaman, pid, notu, t))
+        denetime_yaz(con, pid, "KISMI_ODEME", i, {"zaman": zaman, "tutar": t, "not": notu, **ortak})
+    denetime_yaz(con, pid, "ODEME_HASTA_ONAYLADI", None, {"talep": d["id"], "hasta_id": d["hasta_id"], "plan": plan,
+                                                          "mesaj": d["mesaj"]})
+    con.commit()
+    return {"ok": True, "tam": len(plan["tam"]), "kismi": len(kismiler), "geri_ac": len(plan["geri_ac"]),
+            "toplam": tutar_bicim(sum(kismiler.values())) if kismiler else ""}
 
 
 @route("POST", r"/api/islem/(\d+)/odeme_geri_al", yonetici=True)
@@ -1595,6 +1672,8 @@ OLAY_ADI = {
     "ISLEM_IPTAL": "İşlem iptal edildi", "BORCTAN_DUSULDU": "Borçtan düşüldü",
     "BORCTAN_DUSME_GERI_ALINDI": "Borçtan düşme geri alındı (hasta kodla onayladı)",
     "BILGI_SMS_GONDERILDI": "Hastaya bilgi SMS'i gönderildi",
+    "ODEME_ONAY_KODU_GONDERILDI": "Ödeme için hastaya onay kodu gönderildi",
+    "ODEME_HASTA_ONAYLADI": "Hasta ödemeyi kodla onayladı",
     "DENEME_KAYDI": "DENEME KAYDI (gerçek değil)", "DENEME_ORTAMI_KURULDU": "Deneme ortamı kuruldu",
     "DENEME_ORTAMINA_GECILDI": "Deneme ortamına geçildi",
     "GERI_ALMA_KODU_GONDERILDI": "Borçtan düşmeyi geri almak için hastaya kod gönderildi", "SMS_TESLIM_RAPORU": "SMS firmasından teslim raporu alındı",

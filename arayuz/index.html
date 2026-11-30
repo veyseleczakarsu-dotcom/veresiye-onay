@@ -281,8 +281,13 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
     <input type="radio" name="odTur" value="kismi"> <b>Kısmi ödeme</b> <span class="soluk">(borç açık kalır, ödenen tutar kaydedilir)</span></label>
   <div id="odTopluListe" class="gizli" style="max-height:50vh;overflow:auto;margin:8px 0"></div>
   <p id="odTutarAlan" class="gizli"><input id="odTutar" inputmode="decimal" style="width:200px" placeholder="Ödenen tutar, ör. 150"> TL</p>
-  <p><input id="odNot" style="width:100%" placeholder='Not (isteğe bağlı, ör. "nakit")'></p>
-  <div class="satir"><button class="b birincil" id="odKaydet">Kaydet</button><button class="b" id="odKapat" onclick="gizle('odemeModal')">Vazgeç</button></div>
+  <p id="odSebepAlan" class="gizli"><input id="odSebep" style="width:100%" placeholder="Düzeltme sebebi (zorunlu), ör. hasta başka ilacı ödemek istedi"></p>
+  <p id="odNotAlan"><input id="odNot" style="width:100%" placeholder='Not (isteğe bağlı, ör. "nakit")'></p>
+  <div id="odKodAlan" class="gizli">
+    <div class="satir" style="margin:8px 0"><input id="odKod" class="kod" maxlength="6" inputmode="numeric" placeholder="______">
+      <button class="b birincil" id="odOnayla">Onayla</button><button class="b" id="odTekrar">Kodu tekrar gönder</button></div>
+  </div>
+  <div class="satir"><button class="b birincil" id="odKaydet">Hastaya onay kodu gönder</button><button class="b" id="odKapat" onclick="gizle('odemeModal')">Vazgeç</button></div>
   <div id="odMesaj"></div>
 </div></div>
 <div id="modal" class="modal gizli" onclick="if(event.target===this)modalKapat()"><div class="kart" id="modalIc"></div></div>
@@ -295,7 +300,7 @@ const gizle = id => $(id).classList.add('gizli');
 const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
 const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
-const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
+const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi'};
 
 async function api(yol, veri) {
   const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(veri)};
@@ -408,6 +413,7 @@ async function hastaKayitlari(i) {
   const acik = l.filter(x => x.durum === 'onaylandi' && !x.odeme_zamani).length;
   $('modalIc').innerHTML = `<div class="satir"><h2 style="margin:0">${esc(h.ad_soyad)}</h2><span style="margin-left:auto"></span><button class="b" onclick="modalKapat()">Kapat</button></div>
     <p class="soluk">${esc(h.telefon_g)}${h.tc_kimlik ? ' · T.C. ' + esc(h.tc_kimlik) : ''} · ${l.length} kayıt${acik ? ` · <span class="etiket e-acik">${acik} açık borç</span>` : ''}</p>
+    ${DURUM.personel.yonetici && l.some(x => x.odeme_zamani) ? `<p style="margin:4px 0"><button class="b" onclick="odemeDuzelt()">Ödemeyi düzelt (yanlış düşülen kaydı geri aç / başkasını kapat)</button></p>` : ''}
     ${acik > 1 ? `<div class="satir" style="margin:6px 0 10px"><label><input type="checkbox" id="hkTumu" onchange="document.querySelectorAll('.hkSec').forEach(c => c.checked = this.checked); hkSay()"> <b>Tüm açık borçları seç</b></label>
       <button class="b birincil" id="hkTopluBtn" onclick="topluDus()" disabled>Seçilenleri borçtan düş</button></div>` : ''}
     <table><tr>${acik > 1 ? '<th></th>' : ''}<th>No</th><th>Alım</th><th>İlaçlar</th><th>Durum</th><th></th></tr>
@@ -427,43 +433,91 @@ function hkSay() {
   if (t) t.checked = n === hepsi;
 }
 function topluTur(id) {
-  const kismi = document.querySelector(`input[name=tt${id}]:checked`).value === 'kismi';
+  const sec = document.querySelector(`input[name=tt${id}]:checked`);
   const t = $('tt_tutar' + id);
-  t.classList.toggle('gizli', !kismi); if (kismi) t.focus();
+  if (t) { const kismi = sec && sec.value === 'kismi'; t.classList.toggle('gizli', !kismi); if (kismi) t.focus(); }
   topluOzet();
 }
+function topluPlan() {
+  const kalemler = [], geri_ac = [];
+  document.querySelectorAll('#odTopluListe [data-id]').forEach(e => {
+    const id = +e.dataset.id;
+    const ga = $('tt_geri' + id);
+    if (ga) { if (ga.checked) geri_ac.push(id); return; }
+    const tur = document.querySelector(`input[name=tt${id}]:checked`).value;
+    if (tur !== 'yok') kalemler.push({id, tur, tutar: $('tt_tutar' + id).value});
+  });
+  return {kalemler, geri_ac};
+}
 function topluOzet() {
-  const ids = [...document.querySelectorAll('#odTopluListe [data-id]')].map(e => +e.dataset.id);
-  const k = ids.filter(id => document.querySelector(`input[name=tt${id}]:checked`).value === 'kismi').length;
-  $('odBilgi').textContent = `${ids.length} kayıt seçildi: ${ids.length - k} tanesi tamamı ödendi, ${k} tanesi kısmi ödeme. Hastaya tek bilgi SMS'i gider.`;
+  const p = topluPlan(), k = p.kalemler.filter(x => x.tur === 'kismi').length;
+  $('odBilgi').textContent = (p.geri_ac.length ? `${p.geri_ac.length} kayıt tekrar açık borç yapılacak. ` : '')
+    + `${p.kalemler.length - k} kayıt tamamen kapanacak, ${k} kayda kısmi ödeme yazılacak. Kaydetmeden önce hastaya onay kodu gider; hasta kodu söyleyince kaydedilir.`;
+}
+function odemeSatiri(x, duzeltme) {
+  const bilgi = `<div><b>No ${x.id}</b> <span class="soluk">${tarih(x.olusturma)} · ${x.kalemler.map(k => esc(k.ilac_adi)).join(', ')}</span></div>`;
+  if (x.odeme_zamani) return `<div data-id="${x.id}" style="border:1px solid var(--cizgi);border-radius:8px;padding:8px 10px;margin:6px 0;background:#f0fdf4">${bilgi}
+      <div class="satir" style="margin-top:4px"><span class="etiket e-odendi">Borçtan düşülmüş · ${tarih(x.odeme_zamani)}</span>
+      <label><input type="checkbox" id="tt_geri${x.id}" onchange="topluOzet()"> <b>Geri aç</b> (tekrar açık borç olsun)</label></div></div>`;
+  return `<div data-id="${x.id}" style="border:1px solid var(--cizgi);border-radius:8px;padding:8px 10px;margin:6px 0">${bilgi}
+      <div class="satir" style="margin-top:4px">
+        ${duzeltme ? `<label><input type="radio" name="tt${x.id}" value="yok" checked onchange="topluTur(${x.id})"> Dokunma</label>` : ''}
+        <label><input type="radio" name="tt${x.id}" value="tam" ${duzeltme ? '' : 'checked'} onchange="topluTur(${x.id})"> Tamamı ödendi</label>
+        <label><input type="radio" name="tt${x.id}" value="kismi" onchange="topluTur(${x.id})"> Kısmi ödeme</label>
+        <input id="tt_tutar${x.id}" class="gizli" inputmode="decimal" style="width:130px" placeholder="Tutar, ör. 150"></div></div>`;
+}
+function odemeModalHazirla(baslik) {
+  document.querySelector('#odemeModal h2').textContent = baslik;
+  ['odKismiSecenek','odTamSecenek','odTutarAlan','odTopluListe','odSebepAlan','odKodAlan'].forEach(gizle);
+  goster('odNotAlan'); goster('odKaydet'); $('odKaydet').disabled = false;
+  $('odNot').value = ''; $('odSebep').value = ''; $('odKod').value = ''; $('odTutar').value = ''; mesaj('odMesaj');
+  $('odKapat').textContent = 'Vazgeç';
+}
+// Seçimi hastaya SMS ile gönderir; hasta kodu söyleyince kaydedilir
+async function odemeTalepGonder(govde) {
+  try {
+    $('odKaydet').disabled = true;
+    const r = await api('/api/odeme_talep', govde);
+    ['odKismiSecenek','odTamSecenek','odTutarAlan','odTopluListe','odSebepAlan','odNotAlan','odKaydet'].forEach(gizle);
+    goster('odKodAlan'); $('odKod').focus();
+    const goster_ = r => $('odMesaj').innerHTML = `<div class="mesaj m-bilgi"><b>Onay kodu hastanın telefonuna (${esc(r.telefon)}) gönderildi.</b> Hastadan kodu isteyin ve yukarıya yazın. Kod girilmeden hiçbir şey kaydedilmez.<br><br>Giden SMS: <i>${esc(r.mesaj)}</i>${r.test_kodu ? `<br><br>TEST · Kod: <b>${r.test_kodu}</b>` : ''}</div>`;
+    goster_(r);
+    $('odTekrar').onclick = async () => { try { goster_(await api(`/api/odeme_talep/${r.talep_id}/tekrar`, {})); $('odKod').value=''; $('odKod').focus(); } catch (e) { mesaj('odMesaj', 'hata', e.message); } };
+    $('odOnayla').onclick = async () => {
+      try {
+        const s = await api(`/api/odeme_talep/${r.talep_id}/onayla`, {kod: $('odKod').value});
+        gizle('odKodAlan'); $('odKapat').textContent = 'Kapat';
+        $('odMesaj').innerHTML = `<div class="mesaj m-ok"><b>Hasta onayladı, kaydedildi.</b> `
+          + (s.geri_ac ? `${s.geri_ac} kayıt tekrar açık borç yapıldı. ` : '')
+          + (s.tam ? `${s.tam} kayıt borçtan düşüldü. ` : '')
+          + (s.kismi ? `${s.kismi} kayda toplam ${esc(s.toplam)} kısmi ödeme girildi.` : '') + '</div>';
+        kayitlariGetir();
+        if (ODEME_SONRA) { ODEME_SONRA(); hastalariGetir(); } else if (!$('modal').classList.contains('gizli') && ODEME_DETAY) detay(ODEME_DETAY);
+      } catch (e) { mesaj('odMesaj', 'hata', e.message); }
+    };
+  } catch (e) { $('odKaydet').disabled = false; mesaj('odMesaj', 'hata', e.message); }
 }
 function topluDus() {
   const ids = hkSecili();
   if (!ids.length) return;
-  ODEME_SONRA = hastaKayitlari;
-  document.querySelector('input[name=odTur][value=tam]').checked = true;
-  gizle('odKismiSecenek'); gizle('odTamSecenek'); gizle('odTutarAlan'); $('odNot').value = ''; mesaj('odMesaj');
-  const satir = id => { const x = (window.HK_LISTE || []).find(y => y.id === id) || {kalemler: []};
-    return `<div data-id="${id}" style="border:1px solid var(--cizgi);border-radius:8px;padding:8px 10px;margin:6px 0">
-      <div><b>No ${id}</b> <span class="soluk">${x.olusturma ? tarih(x.olusturma) : ''} · ${x.kalemler.map(k => esc(k.ilac_adi)).join(', ')}</span></div>
-      <div class="satir" style="margin-top:4px">
-        <label><input type="radio" name="tt${id}" value="tam" checked onchange="topluTur(${id})"> Tamamı ödendi</label>
-        <label><input type="radio" name="tt${id}" value="kismi" onchange="topluTur(${id})"> Kısmi ödeme</label>
-        <input id="tt_tutar${id}" class="gizli" inputmode="decimal" style="width:130px" placeholder="Tutar, ör. 150"></div></div>`; };
-  $('odTopluListe').innerHTML = ids.map(satir).join(''); goster('odTopluListe'); topluOzet();
-  goster('odKaydet'); $('odKapat').textContent = 'Vazgeç';
-  $('odKaydet').onclick = async () => {
-    const kalemler = ids.map(id => ({id, tur: document.querySelector(`input[name=tt${id}]:checked`).value, tutar: $('tt_tutar' + id).value}));
-    try {
-      const r = await api('/api/toplu_odendi', {kalemler, not: $('odNot').value});
-      kayitlariGetir(); hastaKayitlari(); hastalariGetir();
-      gizle('odKaydet'); gizle('odTopluListe'); $('odKapat').textContent = 'Kapat';
-      const s = r.sms;
-      $('odMesaj').innerHTML = `<div class="mesaj m-ok"><b>Kaydedildi.</b> ${r.tam ? r.tam + ' kayıt borçtan düşüldü. ' : ''}${r.kismi ? r.kismi + ' kayda toplam ' + esc(r.toplam) + ' kısmi ödeme girildi.' : ''}</div>`
-        + (s.gonderildi
-          ? `<div class="mesaj m-bilgi">Hastaya (${esc(s.telefon)}) giden SMS:<br><i>${esc(s.mesaj)}</i></div>`
-          : `<div class="mesaj m-hata">Ödemeler kaydedildi ama bilgi SMS'i gönderilemedi: ${esc(s.hata || '')}</div>`);
-    } catch (e) { mesaj('odMesaj', 'hata', e.message); }
+  ODEME_SONRA = hastaKayitlari; ODEME_DETAY = null;
+  odemeModalHazirla('Borçtan düş');
+  $('odTopluListe').innerHTML = ids.map(id => odemeSatiri((window.HK_LISTE || []).find(y => y.id === id), false)).join('');
+  goster('odTopluListe'); topluOzet();
+  $('odKaydet').onclick = () => { const p = topluPlan(); odemeTalepGonder({...p, not: $('odNot').value}); };
+  goster('odemeModal');
+}
+function odemeDuzelt() {
+  ODEME_SONRA = hastaKayitlari; ODEME_DETAY = null;
+  odemeModalHazirla('Ödemeyi düzelt');
+  const l = (window.HK_LISTE || []).filter(x => x.durum === 'onaylandi');
+  $('odTopluListe').innerHTML = `<p class="soluk" style="margin:0">Yanlış düşülen kaydın yanındaki <b>Geri aç</b> kutusunu işaretleyin, onun yerine kapanacak kaydı <b>Tamamı ödendi</b> ya da <b>Kısmi ödeme</b> yapın. Hepsi tek seferde, hastanın tek onay koduyla yapılır.</p>`
+    + l.map(x => odemeSatiri(x, true)).join('');
+  goster('odTopluListe'); goster('odSebepAlan'); topluOzet();
+  $('odKaydet').onclick = () => {
+    const p = topluPlan();
+    if (!p.kalemler.length && !p.geri_ac.length) return mesaj('odMesaj', 'hata', 'Hiçbir değişiklik seçmediniz.');
+    odemeTalepGonder({...p, not: $('odNot').value, sebep: $('odSebep').value});
   };
   goster('odemeModal');
 }
@@ -712,30 +766,20 @@ async function kayitlariGetir() {
       ${i.durum==='onaylandi' && !i.odeme_zamani ? `<button class="b birincil" onclick="borctanDus(${i.id})">Borçtan düş</button>`:''}</td></tr>`).join('')
     || '<tr><td colspan="7" class="soluk">Kayıt yok.</td></tr>';
 }
-let ODEME_SONRA = null;
+let ODEME_SONRA = null, ODEME_DETAY = null;
 function borctanDus(id, sonra) {
-  ODEME_SONRA = sonra || null;
-  $('odBilgi').textContent = `İşlem no ${id}. Ödeme türünü seçin. Kaydedince hastaya bilgi SMS'i gider.`;
+  ODEME_SONRA = sonra || null; ODEME_DETAY = id;
+  odemeModalHazirla('Borçtan düş');
+  $('odBilgi').textContent = `İşlem no ${id}. Ödeme türünü seçin. Kaydetmeden önce hastaya onay kodu gider; hasta kodu söyleyince kaydedilir.`;
   document.querySelector('input[name=odTur][value=tam]').checked = true;
-  $('odNot').value = ''; $('odTutar').value = ''; gizle('odTutarAlan'); mesaj('odMesaj');
-  goster('odKaydet'); goster('odKismiSecenek'); goster('odTamSecenek'); gizle('odTopluListe'); $('odKapat').textContent = 'Vazgeç';
+  goster('odKismiSecenek'); goster('odTamSecenek');
   document.querySelectorAll('input[name=odTur]').forEach(x => x.onchange = () => {
     const kismi = document.querySelector('input[name=odTur]:checked').value === 'kismi';
     kismi ? (goster('odTutarAlan'), $('odTutar').focus()) : gizle('odTutarAlan');
   });
-  $('odKaydet').onclick = async () => {
+  $('odKaydet').onclick = () => {
     const tur = document.querySelector('input[name=odTur]:checked').value;
-    try {
-      const r = await api(`/api/islem/${id}/${tur === 'tam' ? 'odendi' : 'kismi_odeme'}`, {not: $('odNot').value, tutar: $('odTutar').value});
-      kayitlariGetir();
-      if (ODEME_SONRA) { ODEME_SONRA(); hastalariGetir(); } else if (!$('modal').classList.contains('gizli')) detay(id);
-      gizle('odKaydet'); $('odKapat').textContent = 'Kapat';
-      const s = r.sms;
-      $('odMesaj').innerHTML = `<div class="mesaj m-ok"><b>Kaydedildi.</b>${r.tutar ? ' Kısmi ödeme: ' + esc(r.tutar) + '.' : ''}</div>`
-        + (s.gonderildi
-          ? `<div class="mesaj m-bilgi">Hastaya (${esc(s.telefon)}) giden SMS:<br><i>${esc(s.mesaj)}</i></div>`
-          : `<div class="mesaj m-hata">Ödeme kaydedildi ama bilgi SMS'i gönderilemedi: ${esc(s.hata || '')}</div>`);
-    } catch (e) { mesaj('odMesaj', 'hata', e.message); }
+    odemeTalepGonder({kalemler: [{id, tur, tutar: $('odTutar').value}], not: $('odNot').value});
   };
   goster('odemeModal');
 }
