@@ -131,6 +131,16 @@ kontrol_araligi_dakika = 10
 api_key =
 api_secret =
 baslik =
+
+[eposta]
+; Her gün kayıtların özeti (hasta bilgisi olmadan, sadece sayılar ve zincir özeti) bu adrese e-postayla gider.
+; Programda Yönetim > Günlük kayıt özeti e-postası bölümünden ayarlanır.
+adres =
+uygulama_sifresi =
+alici =
+sunucu = smtp.gmail.com
+port = 587
+saat = 19
 """
 
 
@@ -204,6 +214,14 @@ OTURUM_SURESI = CFG.getint("genel", "oturum_zaman_asimi_dakika") * 60
 
 def test_modu():
     return CFG.get("sms", "saglayici").strip().lower() == "sahte"
+
+
+def gercek_sms_sart():
+    """Gerçek kayıtlarda test modu (SMS gitmeyen mod) yasak: SMS gitmeden veresiye/ödeme yapılamaz."""
+    if test_modu() and not DENEME:
+        raise ApiHata("SMS ayarı yapılmamış (test modu). Gerçek kayıtlarda SMS gitmeden işlem yapılamaz. Netgsm "
+                      "bilgilerini ayarlar.ini dosyasına yazıp programı yeniden başlatın. Denemek için Yönetim > "
+                      "Deneme ortamını kullanın.", 403)
 
 
 def tc_dogru(tc):
@@ -482,6 +500,133 @@ def db_saglik_kontrol():
 DB_SAGLIK = {"dosya": "ok", "zincir_saglam": True, "zincir_mesaj": "", "anlam": []}
 
 
+# ----------------------------------------------------------------- günlük e-posta özeti (bağımsız zaman kanıtı)
+EPOSTA = {"son": None, "hata": None}
+
+
+def eposta_ayarli():
+    e = CFG["eposta"]
+    return bool(e.get("adres", "").strip() and e.get("uygulama_sifresi", "").strip()) and not DENEME
+
+
+def gunluk_ozet_metni(con):
+    """Hasta bilgisi İÇERMEYEN özet: sayılar + denetim zincirinin son özeti. E-posta sağlayıcısının (Gmail)
+    kendi sunucusunda tarihli olarak durduğu için kayıtların o gün o hâlde olduğunun bağımsız kanıtıdır."""
+    z = denetimi_dogrula(con)
+    bugun = datetime.now().astimezone().strftime("%Y-%m-%d")
+    say = lambda q, *a: con.execute(q, a).fetchone()[0]
+    onayli = say("SELECT COUNT(*) FROM islem WHERE durum='onaylandi'")
+    acik = say("SELECT COUNT(*) FROM islem WHERE durum='onaylandi' AND odeme_zamani IS NULL")
+    b_onay = say("SELECT COUNT(*) FROM islem WHERE durum='onaylandi' AND substr(onay_zamani,1,10)=?", bugun)
+    b_dus = say("SELECT COUNT(*) FROM islem WHERE substr(odeme_zamani,1,10)=?", bugun)
+    b_kismi = say("SELECT COUNT(*) FROM kismi_odeme WHERE substr(zaman,1,10)=?", bugun)
+    satirlar = [
+        f"{CFG.get('genel', 'eczane_adi')} - Veresiye Onay günlük kayıt özeti",
+        "",
+        "Bu e-posta program tarafından otomatik gönderildi. Lütfen silmeyin: kayıtların bu tarihte bu hâlde",
+        "olduğunun, bilgisayardan bağımsız kanıtıdır. Hasta bilgisi içermez.",
+        "",
+        f"Gönderim zamanı        : {tarih_g(simdi())}",
+        f"Program sürümü         : {SURUM}",
+        f"Denetim kaydı sayısı   : {z['adet']}",
+        f"Son kayıt özeti (hash) : {z.get('son_hash', '-')}",
+        f"Zincir kontrolü        : {'SAĞLAM' if z['saglam'] else 'BOZUK - ' + z['mesaj']}",
+        "",
+        f"Onaylı veresiye (toplam)      : {onayli}",
+        f"Açık borç                      : {acik}",
+        f"Bugün onaylanan veresiye       : {b_onay}",
+        f"Bugün borçtan düşülen          : {b_dus}",
+        f"Bugün kısmi ödeme              : {b_kismi}",
+    ]
+    anlam = anlamsal_kontrol(con)
+    if anlam:
+        satirlar += ["", "UYARI - hasta onayı bulunamayan kayıtlar:"] + anlam
+    return "\n".join(satirlar), z
+
+
+def eposta_gonder(konu, metin):
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+    e = CFG["eposta"]
+    m = EmailMessage()
+    m["From"] = e["adres"].strip()
+    m["To"] = (e.get("alici") or "").strip() or e["adres"].strip()
+    m["Subject"] = konu
+    m.set_content(metin)
+    port = int(e.get("port") or 587)
+    baglam = ssl.create_default_context()
+    if port == 465:
+        s = smtplib.SMTP_SSL(e["sunucu"].strip(), port, timeout=30, context=baglam)
+    else:
+        s = smtplib.SMTP(e["sunucu"].strip(), port, timeout=30)
+        s.starttls(context=baglam)
+    try:
+        s.login(e["adres"].strip(), re.sub(r"\s", "", e["uygulama_sifresi"]))
+        s.send_message(m)
+    finally:
+        try:
+            s.quit()
+        except Exception:
+            pass
+    return m["To"]
+
+
+def gunluk_ozet_gonder(pid=None):
+    """Özeti hazırlar (kilit altında), gönderir (kilitsiz: yavaş e-posta programı bekletmesin), kayda geçer."""
+    with LOCK:
+        c = baglan()
+        try:
+            metin, z = gunluk_ozet_metni(c)
+        finally:
+            c.close()
+    konu = f"{CFG.get('genel', 'eczane_adi')} veresiye kayıt özeti {gun_g(simdi())}"
+    try:
+        alici = eposta_gonder(konu, metin)
+    except Exception as e:
+        EPOSTA.update(hata=f"{simdi()} · {e}")
+        if "535" in str(e) or "Username and Password" in str(e):
+            raise ApiHata("Gmail adresi ya da uygulama şifresi kabul edilmedi. Uygulama şifresini (normal Gmail şifreniz "
+                          "değil) yeniden oluşturup yazın. Ayar kaydedildi.")
+        raise ApiHata("Ayar kaydedildi ama e-posta gönderilemedi: " + str(e)[:300])
+    with LOCK:
+        c = baglan()
+        try:
+            denetime_yaz(c, pid, "GUNLUK_OZET_GONDERILDI", None,
+                         {"alici": alici, "kayit_sayisi": z["adet"], "son_hash": z.get("son_hash"), "zincir_saglam": z["saglam"]})
+            c.commit()
+        finally:
+            c.close()
+    EPOSTA.update(son=simdi(), hata=None)
+    return alici
+
+
+def _son_ozet_gunu():
+    c = baglan()
+    try:
+        r = c.execute("SELECT zaman FROM denetim WHERE olay='GUNLUK_OZET_GONDERILDI' ORDER BY id DESC LIMIT 1").fetchone()
+    finally:
+        c.close()
+    return datetime.fromisoformat(r[0]).astimezone().date() if r else None
+
+
+def eposta_dongusu():
+    """Günde bir kez, ayarlı saatten sonra özeti gönderir. Bir gün atlandıysa (program kapalıydı) açılınca gönderir."""
+    time.sleep(60)
+    while True:
+        try:
+            if eposta_ayarli():
+                simdi_dt = datetime.now().astimezone()
+                son = _son_ozet_gunu()
+                bugun = simdi_dt.date()
+                saat = CFG.getint("eposta", "saat", fallback=19)
+                if son != bugun and (simdi_dt.hour >= saat or (son and son < bugun - timedelta(days=1))):
+                    gunluk_ozet_gonder()
+        except Exception as e:
+            EPOSTA.update(hata=f"{simdi()} · {e}")
+        time.sleep(600)
+
+
 def anlamsal_kontrol(con):
     """Zincirin sağlam olması tek başına yetmez: her onaylı kaydın, her borçtan düşmenin ve her kısmi ödemenin
     arkasında zincirde ilgili hasta onayı olayı var mı, onaylı işlemin kullanılmış SMS kodu var mı, bakar.
@@ -599,6 +744,8 @@ def sms_sinir(telefon):
 def sms_gonder(telefon, mesaj):
     """(basarili, saglayici_ref, ham_yanit) döndürür. telefon: 5XXXXXXXXX"""
     s = CFG.get("sms", "saglayici").strip().lower()
+    if s == "sahte" and not DENEME:
+        return False, "", "Test modu gerçek kayıtlarda kapalı: SMS ayarı yapılmamış."
     if s == "sahte":
         ref = "TEST-" + secrets.token_hex(4)
         with open(SMS_LOG, "a", encoding="utf-8") as f:
@@ -1316,6 +1463,7 @@ def api_hasta_ekle(ctx, con):
 
 @route("POST", r"/api/hasta/(\d+)/telefon", yonetici=True)
 def api_tel_degis(ctx, con, hid):
+    gercek_sms_sart()
     """Telefon değişikliği: yeni numaraya kod gider, hasta kodu söyleyince numara değişir."""
     h = con.execute("SELECT * FROM hasta WHERE id=?", (int(hid),)).fetchone()
     if not h:
@@ -1606,6 +1754,7 @@ def api_yedek_geri_yukle(ctx, con):
 
 @route("POST", "/api/islem")
 def api_islem_ac(ctx, con):
+    gercek_sms_sart()
     v = ctx["veri"]
     pid = ctx["personel"]["id"]
     hasta = con.execute("SELECT * FROM hasta WHERE id=?", (int(v.get("hasta_id") or 0),)).fetchone()
@@ -1642,6 +1791,7 @@ def api_islem_ac(ctx, con):
 
 @route("POST", r"/api/islem/(\d+)/kod_gonder")
 def api_kod_tekrar(ctx, con, iid):
+    gercek_sms_sart()
     islem = con.execute("SELECT * FROM islem WHERE id=?", (int(iid),)).fetchone()
     if not islem or islem["durum"] != "bekliyor":
         raise ApiHata("Bu işlem onay beklemiyor.")
@@ -1856,6 +2006,7 @@ def _odeme_kodu_gonder(con, talep_id, hasta, plan, pid):
 def api_odeme_talep(ctx, con):
     """Borçtan düşme / kısmi ödeme / düzeltme planını kaydeder ve hastaya özet + onay kodu gönderir.
     Kod girilene kadar hiçbir kayıt değişmez."""
+    gercek_sms_sart()
     pid = ctx["personel"]["id"]
     v = ctx["veri"]
     hasta_id, tamlar, kismiler, geri_ac, iptaller = odeme_plani_coz(con, v)
@@ -1901,6 +2052,7 @@ def _plan_yeniden_dogrula(con, plan):
 
 @route("POST", r"/api/odeme_talep/(\d+)/tekrar")
 def api_odeme_talep_tekrar(ctx, con, tid):
+    gercek_sms_sart()
     pid = ctx["personel"]["id"]
     d = con.execute("SELECT * FROM odeme_talep WHERE id=?", (int(tid),)).fetchone()
     if not d or d["durum"] == "kullanildi":
@@ -1983,6 +2135,7 @@ def api_odeme_talep_onayla(ctx, con, tid):
 
 @route("POST", r"/api/islem/(\d+)/odeme_geri_al", yonetici=True)
 def api_odeme_geri(ctx, con, iid):
+    gercek_sms_sart()
     # Geri alma hemen yapılmaz: hastaya SMS kodu gider, hasta kodu söyleyince geri alınır.
     pid = ctx["personel"]["id"]
     islem = con.execute("SELECT * FROM islem WHERE id=?", (int(iid),)).fetchone()
@@ -2169,6 +2322,45 @@ def api_personel_aktif(ctx, con, hid):
     return {"ok": True}
 
 
+@route("GET", "/api/eposta", yonetici=True)
+def api_eposta(ctx, con):
+    e = CFG["eposta"]
+    return {"adres": e.get("adres", ""), "alici": e.get("alici", ""), "saat": e.get("saat", "19"),
+            "sifre_var": bool(e.get("uygulama_sifresi", "").strip()), "son": EPOSTA["son"], "hata": EPOSTA["hata"],
+            "deneme": DENEME}
+
+
+@route("POST", "/api/eposta", yonetici=True)
+def api_eposta_kaydet(ctx, con):
+    if DENEME:
+        raise ApiHata("Deneme ortamında e-posta ayarı yapılmaz.")
+    v = ctx["veri"]
+    adres = (v.get("adres") or "").strip()
+    alici = (v.get("alici") or "").strip()
+    for a in (adres, alici):
+        if a and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", a):
+            raise ApiHata("E-posta adresi geçersiz: " + a)
+    try:
+        saat = int(v.get("saat") or 19)
+        assert 0 <= saat <= 23
+    except (ValueError, AssertionError):
+        raise ApiHata("Saat 0 ile 23 arasında olmalı.")
+    sifre = re.sub(r"\s", "", v.get("sifre") or "")
+    if adres and not sifre and not CFG.get("eposta", "uygulama_sifresi", fallback="").strip():
+        raise ApiHata("Uygulama şifresini yazın.")
+    if not adres:
+        sifre = ""
+    for k, d in (("adres", adres), ("alici", alici), ("saat", str(saat))):
+        _ayar_yaz("eposta", k, d)
+    if sifre or not adres:
+        _ayar_yaz("eposta", "uygulama_sifresi", sifre)
+    denetime_yaz(con, ctx["personel"]["id"], "EPOSTA_AYARLANDI", None, {"adres": adres, "alici": alici, "saat": saat})
+    con.commit()
+    if not adres:
+        return {"ok": True, "kapali": True}
+    return {"ok": True, "alici": gunluk_ozet_gonder(ctx["personel"]["id"])}
+
+
 @route("POST", "/api/sms_test", yonetici=True)
 def api_sms_test(ctx, con):
     tel = telefon_duzelt(ctx["veri"].get("telefon"))
@@ -2291,6 +2483,7 @@ OLAY_ADI = {
     "GUNCELLEME": "Program güncellendi", "KAYIT_BIRLESTIRILDI": "Başka kayıt dosyası eklendi",
     "HASTA_DUZELTILDI": "Hasta bilgisi düzeltildi", "KISMI_ODEME": "Kısmi ödeme yapıldı", "HASTA_SILINDI": "Hasta silindi",
     "HASTA_PASIF": "Hasta pasife alındı", "HASTA_AKTIF": "Hasta aktif yapıldı", "SURUM_GERI_ALINDI": "Önceki sürüme dönüldü",
+    "GUNLUK_OZET_GONDERILDI": "Günlük kayıt özeti e-postayla gönderildi", "EPOSTA_AYARLANDI": "E-posta ayarı değişti",
     "ILAC_ADI_DEGISTI": "İlaç adı değiştirildi", "ILAC_EKLENDI": "Yeni ilaç barkodu kaydedildi", "HATALI_GIRIS": "Hatalı şifre denemesi",
 }
 
@@ -3108,6 +3301,7 @@ def main():
     db_saglik_kontrol()
     threading.Thread(target=deneme_artiklarini_sil, daemon=True).start()
     threading.Thread(target=yedek_dongusu, daemon=True).start()
+    threading.Thread(target=eposta_dongusu, daemon=True).start()
     threading.Thread(target=guncelleme_dongusu, daemon=True).start()
     threading.Thread(target=guncelleme_basarili, args=(adres,), daemon=True).start()
     print("=" * 60)
