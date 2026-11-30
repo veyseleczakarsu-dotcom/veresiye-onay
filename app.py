@@ -1462,9 +1462,7 @@ OLAY_ADI = {
 KOD_DURUM = {"aktif": "Geçerli", "kullanildi": "Kullanıldı (onay verildi)", "gecersiz": "Geçersiz"}
 
 
-def belge_html(con, iid, notlar=False):
-    # Ödeme notları (kısmi / tamamı ödendi) eczane içindir: belgede varsayılan olarak gösterilmez.
-    # notlar=True sadece eczanenin kendi ekranı için (/belge/<id>?notlar=1).
+def belge_html(con, iid):
     d = api_islem_detay({}, con, iid)
     zincir = denetimi_dogrula(con)
     kalem = "".join(f"<tr><td>{i+1}</td><td>{esc(k['ilac_adi'])}</td><td>{esc(k['barkod'] or '-')}</td><td>{k['adet']}</td></tr>"
@@ -1504,7 +1502,7 @@ def belge_html(con, iid, notlar=False):
         satirlar.append(f"<tr><td>{tarih_g(g['zaman'])}</td><td>{esc(g['personel_adi'] or '-')}</td><td>{ne}</td></tr>")
     hasta_gecmis = ("<h2>Hasta bilgisinde yapılan düzeltmeler</h2><table><tr><th>Zaman</th><th>Personel</th><th>Değişiklik</th></tr>"
                     + "".join(satirlar) + "</table>") if satirlar else ""
-    kismi = "<br>".join(f"{tarih_g(k['zaman'])} &middot; {esc(k['personel_adi'] or '-')}" + (f" &middot; Not: {esc(k['notu'])}" if notlar and k["notu"] else "")
+    kismi = "<br>".join(f"{tarih_g(k['zaman'])} &middot; {esc(k['personel_adi'] or '-')}" + (f" &middot; Not: {esc(k['notu'])}" if k["notu"] else "")
                         for k in d["kismi_odemeler"]) or "Yok"
     if d["durum"] == "onaylandi":
         durum = f"<b class='ok'>HASTA TARAFINDAN SMS KODUYLA ONAYLANDI</b> &middot; {tarih_g(d['onay_zamani'])}"
@@ -1512,13 +1510,9 @@ def belge_html(con, iid, notlar=False):
         durum = "<b class='no'>İPTAL EDİLDİ</b>"
     else:
         durum = "<b class='no'>ONAY BEKLİYOR (hasta henüz onaylamadı)</b>"
-    odeme = (f"{tarih_g(d['odeme_zamani'])} &middot; {esc(d['odeme_personel_adi'])}" + (f" &middot; Not: {esc(d['odeme_notu'])}" if notlar and d["odeme_notu"] else "")
+    odeme = (f"{tarih_g(d['odeme_zamani'])} &middot; {esc(d['odeme_personel_adi'])}" + (f" &middot; Not: {esc(d['odeme_notu'])}" if d["odeme_notu"] else "")
              if d["odeme_zamani"] else "Henüz borçtan düşülmedi")
     nd = 'class="np" style="padding:8px 14px;border:1px solid #888;color:#111;text-decoration:none"'
-    # location.replace: göster/gizle geçmişe yeni sayfa eklemez, "Programa dön" tek basışta döner
-    hedef = f'/belge/{d["id"]}' + ('' if notlar else '?notlar=1')
-    not_dugme = (f'<a href="{hedef}" onclick="location.replace(this.href);return false" {nd}>'
-                 + ('Ödeme notlarını gizle' if notlar else 'Ödeme notlarını göster') + '</a>')
     return f"""<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Veresiye İşlem Belgesi #{d['id']}</title>
 <style>body{{font-family:Segoe UI,Arial,sans-serif;max-width:820px;margin:24px auto;padding:0 16px;color:#111;font-size:14px}}
 h1{{font-size:20px;margin:0 0 4px}} h2{{font-size:15px;margin:22px 0 6px;border-bottom:1px solid #999}}
@@ -1527,9 +1521,7 @@ th{{background:#eee}} .h{{font-family:Consolas,monospace;font-size:10px;word-bre
 .k td:first-child{{width:200px;font-weight:600;background:#f6f6f6}} .not{{font-size:12px;color:#444;margin-top:18px}}
 @media print{{button,.np{{display:none}}}}</style></head><body>
 <div style="float:right"><button onclick="history.length>1?history.back():location.href='/'" style="padding:8px 14px">&larr; Programa dön</button>
-{not_dugme}
 <button onclick="print()" style="padding:8px 14px">Yazdır</button></div>
-{"<div style='border:2px solid #b45309;color:#b45309;padding:8px;font-weight:700;margin:8px 0'>ÖDEME NOTLARI GÖSTERİLİYOR (eczane içi). Bu hâli hastaya vermeyin.</div>" if notlar else ""}
 <h1>{esc(CFG.get('genel','eczane_adi'))}</h1><div>Veresiye İşlem Belgesi &middot; İşlem No: <b>{d['id']}</b> &middot; Belge tarihi: {tarih_g(simdi())}</div>
 {uyari}{ithal_notu}<h2>Özet</h2><table class="k">
 <tr><td>Durum</td><td>{durum}</td></tr>
@@ -1621,8 +1613,7 @@ class Isleyici(http.server.BaseHTTPRequestHandler):
                 if m:
                     if not p:
                         return self._gonder(401, "<p>Önce programa giriş yapın.</p>", "text/html; charset=utf-8")
-                    nt = urllib.parse.parse_qs(u.query).get("notlar", [""])[0] == "1"
-                    return self._gonder(200, belge_html(con, int(m.group(1)), nt), "text/html; charset=utf-8")
+                    return self._gonder(200, belge_html(con, int(m.group(1))), "text/html; charset=utf-8")
                 for rm, rx, fn, giris, yonetici in ROUTES:
                     mm = rx.match(yol)
                     if rm == method and mm:
