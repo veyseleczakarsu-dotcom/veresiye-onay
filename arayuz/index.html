@@ -83,7 +83,7 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
 <!-- GİRİŞ -->
 <main id="giris" class="gizli"><div class="kart ortala">
   <h2>Personel girişi</h2>
-  <p><select id="gPersonel" style="width:100%"></select></p>
+  <p><select id="gPersonel" style="width:100%"></select><input id="gAd" class="gizli" placeholder="Adınız soyadınız" autocomplete="off" style="width:100%"></p>
   <p><input id="gPin" type="password" inputmode="numeric" placeholder="Şifre" style="width:100%" onkeydown="if(event.key==='Enter')girisYap()"></p>
   <div id="gMesaj"></div>
   <button class="b birincil" onclick="girisYap()">Giriş</button>
@@ -359,6 +359,7 @@ async function baslat() {
   if (DURUM.kurulum_gerekli) { goster('kurulum'); $('kAd').focus(); eskiAra('eskiKurulumIc', true); return; }
   if (!DURUM.personel) {
     $('gPersonel').innerHTML = DURUM.personeller.map(p => `<option value="${p.id}">${esc(p.ad)}</option>`).join('');
+    $('gPersonel').classList.toggle('gizli', !!DURUM.ad_ile_giris); $('gAd').classList.toggle('gizli', !DURUM.ad_ile_giris);
     goster('giris'); $('gPin').value=''; $('gPin').focus(); return;
   }
   goster('menu');
@@ -703,7 +704,7 @@ async function kurulumYap() {
   catch (e) { mesaj('kMesaj','hata',e.message); }
 }
 async function girisYap() {
-  try { await api('/api/giris', {personel_id: $('gPersonel').value, pin: $('gPin').value}); mesaj('gMesaj'); baslat(); }
+  try { await api('/api/giris', DURUM.ad_ile_giris ? {personel_ad: $('gAd').value, pin: $('gPin').value} : {personel_id: $('gPersonel').value, pin: $('gPin').value}); mesaj('gMesaj'); baslat(); }
   catch (e) { mesaj('gMesaj','hata',e.message); }
 }
 async function cikis() { await api('/api/cikis', {}); yeniIslem(); baslat(); }

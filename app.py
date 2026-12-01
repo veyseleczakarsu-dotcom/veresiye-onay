@@ -738,35 +738,58 @@ def _kolon_ekle(con, tablo, kolon, tanim):
         con.execute(f"ALTER TABLE {tablo} ADD COLUMN {kolon} {tanim}")
 
 
+def _sema_ifadeleri(metin):
+    """SEMA metnini tek tek SQL ifadelerine böler (tetikleyici gövdesindeki ';' ifadeyi bölmez)."""
+    tampon = ""
+    for satir in metin.splitlines(keepends=True):
+        if satir.strip().startswith("--") and not tampon.strip():
+            continue
+        tampon += satir
+        if sqlite3.complete_statement(tampon):
+            yield tampon
+            tampon = ""
+    if tampon.strip():
+        yield tampon
+
+
 def db_hazirla(yedekle=True):
+    """Şema geçişi tek parça yapılır: elektrik kesilir ya da bir adım hata verirse hiçbir değişiklik kalmaz
+    (yarım kalmış tetikleyici kaldırma/yeniden kurma olmaz)."""
     if yedekle:
         yedek_al()
     con = baglan()
-    # eski sürümden gelen veritabanına yeni sütunları ekle
-    if con.execute("SELECT 1 FROM sqlite_master WHERE name='hasta'").fetchone():
-        _kolon_ekle(con, "hasta", "tc_kimlik", "TEXT")
-        _kolon_ekle(con, "hasta", "kimlik_goruldu", "INTEGER NOT NULL DEFAULT 0")
-        _kolon_ekle(con, "otp", "teslim_durumu", "TEXT")
-        _kolon_ekle(con, "otp", "teslim_zamani", "TEXT")
-        _kolon_ekle(con, "islem", "ithal_id", "INTEGER")
-        _kolon_ekle(con, "islem", "eski_no", "INTEGER")
-        _kolon_ekle(con, "hasta", "aktif", "INTEGER NOT NULL DEFAULT 1")
-        for k in ("onay_ad", "onay_tc", "onay_telefon"):  # 1.0.25: onay anındaki hasta kimliği
-            _kolon_ekle(con, "islem", k, "TEXT")
-        if con.execute("SELECT 1 FROM sqlite_master WHERE name='geri_alma_kod'").fetchone():
-            _kolon_ekle(con, "geri_alma_kod", "hedef_odeme_zamani", "TEXT")
-        if con.execute("SELECT 1 FROM sqlite_master WHERE name='ithal'").fetchone():
-            _kolon_ekle(con, "ithal", "kaynak_ilk_hash", "TEXT")
-        con.commit()
-    con.executescript(SEMA)
-    _kolon_ekle(con, "kismi_odeme", "tutar", "TEXT")  # 1.0.15 öncesi kısmi ödeme tablosu
-    if not DENEME:  # test modunda (SMS gitmeden) üretilmiş, henüz kullanılmamış kodlar gerçek kayıtlarda geçersiz
-        for t in ("otp", "odeme_talep", "geri_alma_kod"):
-            con.execute(f"UPDATE {t} SET durum='gecersiz' WHERE durum='aktif' AND lower(trim(coalesce(saglayici,'')))"
-                        " NOT IN ('netgsm','iletimerkezi')")
-        con.execute("UPDATE tel_degisim SET durum='gecersiz' WHERE durum='aktif' AND coalesce(saglayici_ref,'') LIKE 'TEST-%'")
-    con.commit()
-    con.close()
+    con.isolation_level = None
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        # eski sürümden gelen veritabanına yeni sütunları ekle
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='hasta'").fetchone():
+            _kolon_ekle(con, "hasta", "tc_kimlik", "TEXT")
+            _kolon_ekle(con, "hasta", "kimlik_goruldu", "INTEGER NOT NULL DEFAULT 0")
+            _kolon_ekle(con, "otp", "teslim_durumu", "TEXT")
+            _kolon_ekle(con, "otp", "teslim_zamani", "TEXT")
+            _kolon_ekle(con, "islem", "ithal_id", "INTEGER")
+            _kolon_ekle(con, "islem", "eski_no", "INTEGER")
+            _kolon_ekle(con, "hasta", "aktif", "INTEGER NOT NULL DEFAULT 1")
+            for k in ("onay_ad", "onay_tc", "onay_telefon"):  # 1.0.25: onay anındaki hasta kimliği
+                _kolon_ekle(con, "islem", k, "TEXT")
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='geri_alma_kod'").fetchone():
+                _kolon_ekle(con, "geri_alma_kod", "hedef_odeme_zamani", "TEXT")
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='ithal'").fetchone():
+                _kolon_ekle(con, "ithal", "kaynak_ilk_hash", "TEXT")
+        for ifade in _sema_ifadeleri(SEMA):
+            con.execute(ifade)
+        _kolon_ekle(con, "kismi_odeme", "tutar", "TEXT")  # 1.0.15 öncesi kısmi ödeme tablosu
+        if not DENEME:  # test modunda (SMS gitmeden) üretilmiş, henüz kullanılmamış kodlar gerçek kayıtlarda geçersiz
+            for t in ("otp", "odeme_talep", "geri_alma_kod"):
+                con.execute(f"UPDATE {t} SET durum='gecersiz' WHERE durum='aktif' AND lower(trim(coalesce(saglayici,'')))"
+                            " NOT IN ('netgsm','iletimerkezi')")
+            con.execute("UPDATE tel_degisim SET durum='gecersiz' WHERE durum='aktif' AND coalesce(saglayici_ref,'') LIKE 'TEST-%'")
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    finally:
+        con.close()
 
 
 def denetime_yaz(con, personel_id, olay, islem_id=None, veri=None):
@@ -1050,7 +1073,14 @@ def api_durum(ctx, con):
                                                "anlam": bool(DB_SAGLIK.get("anlam"))},
             "oturum_dakika": OTURUM_SURESI // 60,
             "personel": {"id": p["id"], "ad": p["ad"], "yonetici": bool(p["yonetici"])} if p else None,
-            "personeller": [dict(r) for r in con.execute("SELECT id, ad FROM personel WHERE aktif=1 ORDER BY ad")]}
+            # ağdaki başka bir bilgisayardan bakılıyorsa personel adları listelenmez, ad elle yazılır
+            "ad_ile_giris": not _yerel(ctx),
+            "personeller": [dict(r) for r in con.execute("SELECT id, ad FROM personel WHERE aktif=1 ORDER BY ad")]
+                           if _yerel(ctx) or p else []}
+
+
+def _yerel(ctx):
+    return (ctx.get("istemci") or "127.0.0.1") in ("127.0.0.1", "::1", "localhost")
 
 
 ATLA = {"appdata", "node_modules", ".git", "$recycle.bin", "windows", "program files", "program files (x86)",
@@ -1468,7 +1498,12 @@ GIRIS_DENEME = {}
 @route("POST", "/api/giris", giris=False)
 def api_giris(ctx, con):
     v = ctx["veri"]
-    pid = int(v.get("personel_id") or 0)
+    if v.get("personel_ad") is not None:  # ağdan girişte ad elle yazılır
+        r_ = con.execute("SELECT id FROM personel WHERE ara(ad)=? AND aktif=1",
+                         (ara_bicim(" ".join(str(v["personel_ad"]).split())),)).fetchone()
+        pid = r_[0] if r_ else -2
+    else:
+        pid = int(v.get("personel_id") or 0)
     d = GIRIS_DENEME.get(pid, [0, 0.0])
     if d[0] >= 5 and time.time() - d[1] < 300:
         raise ApiHata("Çok fazla hatalı şifre. 5 dakika sonra tekrar deneyin.", 429)
@@ -3196,7 +3231,7 @@ class Isleyici(http.server.BaseHTTPRequestHandler):
                             raise ApiHata("Oturum kapalı, tekrar giriş yapın.", 401)
                         if yonetici and not p["yonetici"]:
                             raise ApiHata("Bu işlem için yönetici yetkisi gerekli.", 403)
-                        ctx = {"personel": p, "token": token, "veri": veri,
+                        ctx = {"personel": p, "token": token, "veri": veri, "istemci": self.client_address[0],
                                "q": {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}}
                         sonuc = fn(ctx, con, *mm.groups())
                         if isinstance(sonuc, tuple) and sonuc[0] == "DOSYA":
@@ -3244,6 +3279,28 @@ class Sunucu(http.server.ThreadingHTTPServer):
     # Windows'ta aynı portu iki programın açabilmesini engeller (programın iki kez açılması)
     allow_reuse_address = os.name != "nt"
     daemon_threads = True
+    # aynı anda en fazla 32 bağlantı: çok sayıda yarım bağlantı açılarak programın kilitlenmesi önlenir
+    _yer = threading.BoundedSemaphore(32)
+
+    def process_request(self, request, client_address):
+        if not self._yer.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._yer.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._yer.release()
 
 
 DIS_ERISIM = CFG.get("genel", "dis_erisim").strip().lower() == "evet"

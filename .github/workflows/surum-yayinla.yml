@@ -22,7 +22,7 @@ jobs:
   exe:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Surum numarasini oku
         id: surum
@@ -38,7 +38,7 @@ jobs:
           else { "var=0" >> $env:GITHUB_OUTPUT }
           exit 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: steps.surum.outputs.var == '0'
         with:
           python-version: "3.12"
@@ -48,8 +48,11 @@ jobs:
         shell: pwsh
         run: |
           python -c "import ast; ast.parse(open('app.py', encoding='utf-8').read())"
-          # sürümler sabit: yayınlanan exe'ye habersiz yeni paket sürümü girmesin
-          python -m pip install "pyinstaller==6.22.3" "pywebview==6.2.1"
+          # bütün paketler (alt bağımlılıklar dahil) sürüm ve SHA-256 ile kilitli: değişmiş bir paket kurulmaz
+          python -m pip install --require-hashes --only-binary=:all: -r derleme-1.txt
+          if ($LASTEXITCODE -ne 0) { throw "derleme-1 kurulamadi" }
+          python -m pip install --require-hashes --no-build-isolation --no-binary proxy-tools -r derleme-2.txt
+          if ($LASTEXITCODE -ne 0) { throw "derleme-2 kurulamadi" }
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name VeresiyeOnay `
             --add-data "arayuz;arayuz" --add-data "surum.txt;." app.py
 
@@ -58,6 +61,8 @@ jobs:
         shell: pwsh
         run: |
           $env:VERESIYE_VERI = "$env:RUNNER_TEMP\veri"
+          # port önceden boş olmalı: yanıt gerçekten az önce başlatılan programdan gelsin
+          if (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue) { throw "8765 portu baska bir programda" }
           $p = Start-Process dist\VeresiyeOnay.exe -ArgumentList "--tarayici-acma" -PassThru
           $ok = $false
           for ($i = 0; $i -lt 30; $i++) {
@@ -78,7 +83,7 @@ jobs:
           $h = (Get-FileHash dist/VeresiyeOnay.exe -Algorithm SHA256).Hash.ToLower()
           Set-Content -Path dist/VeresiyeOnay.exe.sha256 -Value "$h  VeresiyeOnay.exe" -NoNewline -Encoding ascii
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         if: steps.surum.outputs.var == '0'
         with:
           tag_name: v${{ steps.surum.outputs.v }}
