@@ -68,6 +68,8 @@ jobs:
           Get-Process VeresiyeOnay -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not $ok) { throw "Exe acilmadi" }
           Write-Host "Exe acildi: $($r | ConvertTo-Json -Compress)"
+          $beklenen = (Get-Content surum.txt -Raw).Trim()
+          if ($r.uygulama -ne 'VeresiyeOnay' -or $r.surum -ne $beklenen) { throw "Acilan program beklenen surum degil: $($r.uygulama) $($r.surum), beklenen $beklenen" }
 
       - name: Dogrulama dosyasi
         if: steps.surum.outputs.var == '0'

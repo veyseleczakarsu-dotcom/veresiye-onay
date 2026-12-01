@@ -435,8 +435,9 @@ async function epostaDurum() {
 async function epostaKaydet() {
   $('eDurum').textContent = 'Gönderiliyor…';
   try {
-    const r = await api('/api/eposta', {adres: $('eAdres').value, sifre: $('eSifre').value, alici: $('eAlici').value, saat: $('eSaat').value});
-    await epostaDurum();
+    let r = await api('/api/eposta', {adres: $('eAdres').value, sifre: $('eSifre').value, alici: $('eAlici').value, saat: $('eSaat').value});
+    if (!r.kapali) { try { r = await api('/api/eposta/gonder', {}); } finally { await epostaDurum(); } }
+    else await epostaDurum();
     $('eDurum').innerHTML = r.kapali ? 'Günlük özet kapatıldı.' : `<span style="color:var(--ok,#065f2c)"><b>Özet ${esc(r.alici)} adresine gönderildi.</b> Gelen kutunuza bakın (birkaç dakika sürebilir, gelmezse Spam klasörüne bakın).</span>`;
   } catch (e) { $('eDurum').innerHTML = `<span style="color:var(--hata)">${esc(e.message)}</span>`; }
 }
@@ -455,11 +456,13 @@ async function yedekYukle(i) {
   if (f.kaybolan_onayli.length) kayip.push(`${f.kaybolan_onayli.length} onaylı veresiye kaybolacak (no: ${f.kaybolan_onayli.slice(0, 20).join(', ')}${f.kaybolan_onayli.length > 20 ? '…' : ''})`);
   if (f.odeme_durumu_degisen.length) kayip.push(`${f.odeme_durumu_degisen.length} veresiyenin ödeme durumu eski hâline dönecek (no: ${f.odeme_durumu_degisen.slice(0, 20).join(', ')}${f.odeme_durumu_degisen.length > 20 ? '…' : ''})`);
   if (f.kaybolan_kismi_odeme) kayip.push(`${f.kaybolan_kismi_odeme} kısmi ödeme kaydı kaybolacak`);
+  if (f.kaybolan_kismi_iptal) kayip.push(`${f.kaybolan_kismi_iptal} kısmi ödeme geri alması kaybolacak (o ödemeler yeniden geçerli görünecek)`);
   if (f.kaybolan_denetim_kaydi) kayip.push(`${f.kaybolan_denetim_kaydi} denetim kaydı geri yüklenen dosyada olmayacak`);
   if (!confirm(`Kayıtlar ${y.ad} yedeğindeki hâline döndürülecek.\n\n` + (kayip.length ? 'Şimdiki kayıtlara göre:\n- ' + kayip.join('\n- ') : 'Şimdiki kayıtlardan kaybolacak bir şey görünmüyor.')
     + `\n\nŞimdiki hâlin yedeği "Geri yüklemeden hemen önceki hâl" adıyla saklanır ve hiç silinmez; gerekirse ona geri dönebilirsiniz. Devam edilsin mi?`)) return;
-  if (kayip.length && prompt('Onaylı kayıtlar ya da ödemeler etkilenecek. Emin misiniz? Devam etmek için GERİ YÜKLE yazın:') !== 'GERİ YÜKLE') return;
-  try { await api('/api/yedek_geri_yukle', {yol: y.yol}); alert('Yedek geri yüklendi. Lütfen tekrar giriş yapın.'); location.reload(); }
+  let onay = '';
+  if (kayip.length && (onay = prompt('Onaylı kayıtlar ya da ödemeler etkilenecek. Emin misiniz? Devam etmek için GERİ YÜKLE yazın:')) !== 'GERİ YÜKLE') return;
+  try { await api('/api/yedek_geri_yukle', {yol: y.yol, onay}); alert('Yedek geri yüklendi. Lütfen tekrar giriş yapın.'); location.reload(); }
   catch (e) { alert(e.message); }
 }
 async function geriDon() {
