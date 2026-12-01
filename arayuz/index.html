@@ -53,7 +53,7 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
 <body>
 <div id="denemeSerit" class="gizli" style="background:#b42318;color:#fff;text-align:center;padding:10px;font-weight:700;font-size:15px">DENEME ORTAMI: Buradaki kayıtlar gerçek değildir, SMS gitmez. Gerçek kayıtlarınıza dönmek için: Yönetim &gt; "Deneme'den çık". <button class="b" style="margin-left:10px" onclick="denemeKapat()">Deneme'den çık</button></div>
 <div id="saglikSerit" class="gizli" style="background:#7a271a;color:#fff;text-align:center;padding:10px;font-weight:700;font-size:15px"></div>
-<div id="testSerit" class="test-serit gizli">SMS AYARI YAPILMAMIŞ: SMS gitmeden veresiye ve ödeme yapılamaz. Netgsm bilgilerini ayarlar.ini dosyasına yazıp programı yeniden başlatın. Programı denemek için Yönetim &gt; Deneme ortamı.</div>
+<div id="testSerit" class="test-serit gizli">SMS AYARI YAPILMAMIŞ: SMS gitmeden veresiye ve ödeme yapılamaz. Netgsm bilgilerini Yönetim &gt; SMS ayarları bölümüne yazın. Programı denemek için Yönetim &gt; Deneme ortamı.</div>
 <div id="gunSerit" class="gizli" style="background:#dcfae6;color:#085d3a;text-align:center;padding:8px;font-weight:600;font-size:14px"></div>
 <header>
   <h1 id="baslik">Veresiye Onay</h1>
@@ -279,9 +279,16 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
     <div id="zMesaj"></div>
   </div>
   <div class="kart">
-    <h2>SMS deneme</h2>
-    <p class="soluk">Şu anki SMS modu: <b id="smsMod"></b>. Ayarlar <code>ayarlar.ini</code> dosyasındadır.</p>
-    <div class="satir"><input id="stTel" placeholder="Deneme için cep telefonu"><button class="b" onclick="smsTest()">Deneme SMS'i gönder</button></div>
+    <h2>SMS ayarları (Netgsm)</h2>
+    <p class="soluk">Şu anki SMS modu: <b id="smsMod"></b>. Netgsm bilgilerinizi yazıp kaydedin, sonra kendi telefonunuza deneme SMS'i gönderin.</p>
+    <div id="smsAyarAlan">
+      <p><label>Kullanıcı kodu (Netgsm'e giriş yaptığınız numara)<br><input id="nKod" autocomplete="off" placeholder="850xxxxxxx" style="width:100%;max-width:360px"></label></p>
+      <p><label>Şifre (Netgsm API şifresi)<br><input id="nSifre" type="password" autocomplete="new-password" style="width:100%;max-width:360px"></label></p>
+      <p><label>SMS başlığı (Netgsm'deki gönderici adı, harfi harfine)<br><input id="nBaslik" autocomplete="off" maxlength="11" style="width:100%;max-width:360px"></label></p>
+      <div class="satir"><button class="b birincil" onclick="smsAyarKaydet()">Kaydet</button></div>
+      <div id="nMesaj"></div>
+    </div>
+    <div class="satir" style="margin-top:10px"><input id="stTel" placeholder="Deneme için cep telefonu"><button class="b" onclick="smsTest()">Deneme SMS'i gönder</button></div>
     <div id="stMesaj"></div>
   </div>
   <div class="kart">
@@ -319,7 +326,7 @@ const gizle = id => $(id).classList.add('gizli');
 const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
 const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
-const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',YEDEKTEN_GERI_YUKLENDI:'Yedekten geri yüklendi',EK_YEDEK_KLASORU:'İkinci yedek yeri ayarlandı',KISMI_ODEME_GERI_ALINDI:'Kısmi ödeme geri alındı (hasta onayladı)',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi',ILAC_ADI_DEGISTI:'İlaç adı değiştirildi',ILAC_EKLENDI:'Yeni ilaç barkodu',HATALI_GIRIS:'Hatalı şifre denemesi',GUNLUK_OZET_GONDERILDI:'Günlük özet e-postası gönderildi',EPOSTA_AYARLANDI:'E-posta ayarı değişti'};
+const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',YEDEKTEN_GERI_YUKLENDI:'Yedekten geri yüklendi',EK_YEDEK_KLASORU:'İkinci yedek yeri ayarlandı',KISMI_ODEME_GERI_ALINDI:'Kısmi ödeme geri alındı (hasta onayladı)',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi',ILAC_ADI_DEGISTI:'İlaç adı değiştirildi',ILAC_EKLENDI:'Yeni ilaç barkodu',HATALI_GIRIS:'Hatalı şifre denemesi',GUNLUK_OZET_GONDERILDI:'Günlük özet e-postası gönderildi',EPOSTA_AYARLANDI:'E-posta ayarı değişti',SMS_AYARLANDI:'SMS ayarı değişti'};
 
 async function api(yol, veri) {
   const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json', 'X-Veresiye':'1'}, body: JSON.stringify(veri)};
@@ -367,7 +374,7 @@ function sayfa(ad) {
   if (ad === 'yeni') { if (!HASTA) $('hAra').focus(); else odakBarkod(); }
   if (ad === 'kayitlar') kayitlariGetir();
   if (ad === 'hastalar') hastalariGetir();
-  if (ad === 'yonetim') { personelGetir(); gunDurum(); yedekDurum(); epostaDurum(); $('smsMod').textContent = DURUM.sms_saglayici; }
+  if (ad === 'yonetim') { personelGetir(); gunDurum(); yedekDurum(); epostaDurum(); $('smsMod').textContent = DURUM.sms_saglayici; smsAyarDurum(); }
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => sayfa(b.dataset.sayfa));
 
@@ -969,6 +976,22 @@ async function sifremiDegistir() {
 }
 async function zincirKontrol() { const r = await api('/api/denetim/dogrula'); const a = r.anlam || [];
   mesaj('zMesaj', r.saglam && !a.length ? 'ok' : 'hata', r.mesaj + (a.length ? ' Ancak: ' + a.join(' ') : ' Her onaylı kaydın ve ödemenin arkasında hastanın kod onayı var.')); }
+async function smsAyarDurum() {
+  try {
+    const r = await api('/api/sms_ayar');
+    $('smsAyarAlan').classList.toggle('gizli', !!r.deneme);
+    $('nKod').value = r.kullanici_kodu || ''; $('nBaslik').value = r.baslik || '';
+    $('nSifre').value = ''; $('nSifre').placeholder = r.sifre_var ? 'Kayıtlı (değiştirmek için yeniden yazın)' : '';
+    $('smsMod').textContent = r.saglayici;
+  } catch (e) {}
+}
+async function smsAyarKaydet() {
+  try {
+    await api('/api/sms_ayar', {kullanici_kodu: $('nKod').value, sifre: $('nSifre').value, baslik: $('nBaslik').value});
+    mesaj('nMesaj', 'ok', 'Kaydedildi. Şimdi aşağıdan kendi telefonunuza deneme SMS\'i gönderin.');
+    try { DURUM = await api('/api/durum'); $('testSerit').classList.toggle('gizli', !DURUM.test_modu || DURUM.deneme); } catch (e) {} await smsAyarDurum();
+  } catch (e) { mesaj('nMesaj', 'hata', e.message); }
+}
 async function smsTest() {
   try { const r = await api('/api/sms_test', {telefon: $('stTel').value}); mesaj('stMesaj', r.basarili ? 'ok':'hata', (r.basarili ? 'Gönderildi. ' : 'Gönderilemedi. ') + 'Yanıt: ' + r.yanit); }
   catch (e) { mesaj('stMesaj','hata',e.message); }

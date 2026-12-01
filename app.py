@@ -183,7 +183,7 @@ def ayarlari_yukle():
     if not os.path.exists(CFG_PATH):
         with open(CFG_PATH, "w", encoding="utf-8") as f:
             f.write(VARSAYILAN_AYARLAR)
-    c = configparser.ConfigParser()
+    c = configparser.ConfigParser(interpolation=None)  # şifrelerde % olabilir
     c.read_string(VARSAYILAN_AYARLAR)
     c.read(CFG_PATH, encoding="utf-8")
     return c
@@ -220,7 +220,7 @@ def gercek_sms_sart():
     """Gerçek kayıtlarda test modu (SMS gitmeyen mod) yasak: SMS gitmeden veresiye/ödeme yapılamaz."""
     if test_modu() and not DENEME:
         raise ApiHata("SMS ayarı yapılmamış (test modu). Gerçek kayıtlarda SMS gitmeden işlem yapılamaz. Netgsm "
-                      "bilgilerini ayarlar.ini dosyasına yazıp programı yeniden başlatın. Denemek için Yönetim > "
+                      "bilgilerini Yönetim > SMS ayarları bölümüne yazın. Denemek için Yönetim > "
                       "Deneme ortamını kullanın.", 403)
 
 
@@ -1137,7 +1137,7 @@ def api_eski_kayit_al(ctx, con):
     eski_ayar = os.path.join(os.path.dirname(yol), "ayarlar.ini")
     ayar_alindi = False
     if os.path.isfile(eski_ayar) and test_modu():
-        c = configparser.ConfigParser()
+        c = configparser.ConfigParser(interpolation=None)  # şifrelerde % olabilir
         c.read(eski_ayar, encoding="utf-8")
         if c.get("sms", "saglayici", fallback="sahte").strip().lower() != "sahte":
             shutil.copy2(eski_ayar, CFG_PATH)
@@ -1821,18 +1821,27 @@ def api_yedek_indir(ctx, con):
 
 
 def _ayar_yaz(bolum, anahtar, deger):
-    """ayarlar.ini'de tek bir değeri değiştirir (yorumlar korunur); yoksa bölümün altına ekler."""
+    """ayarlar.ini'de tek bir değeri, sadece kendi bölümü içinde değiştirir (yorumlar korunur); yoksa bölümün altına ekler."""
+    deger = str(deger).replace("\r", "").replace("\n", "")
     with open(CFG_PATH, encoding="utf-8") as f:
-        metin = f.read()
-    desen = re.compile(rf"^(\s*{re.escape(anahtar)}\s*=).*$", re.M)
-    if desen.search(metin):
-        metin = desen.sub(lambda m: m.group(1) + " " + deger, metin, count=1)
-    elif re.search(rf"^\[{re.escape(bolum)}\]\s*$", metin, re.M):
-        metin = re.sub(rf"^(\[{re.escape(bolum)}\]\s*)$", lambda m: m.group(1) + f"\n{anahtar} = {deger}", metin, count=1, flags=re.M)
+        satirlar = f.read().split("\n")
+    bas = next((i for i, x in enumerate(satirlar) if x.strip() == f"[{bolum}]"), None)
+    if bas is None:
+        satirlar += ["", f"[{bolum}]", f"{anahtar} = {deger}"]
     else:
-        metin += f"\n[{bolum}]\n{anahtar} = {deger}\n"
-    with open(CFG_PATH, "w", encoding="utf-8") as f:
-        f.write(metin)
+        son = next((i for i in range(bas + 1, len(satirlar)) if satirlar[i].strip().startswith("[")), len(satirlar))
+        desen = re.compile(rf"^\s*{re.escape(anahtar)}\s*=")
+        yer = next((i for i in range(bas + 1, son) if desen.match(satirlar[i])), None)
+        if yer is None:
+            satirlar.insert(bas + 1, f"{anahtar} = {deger}")
+        else:
+            satirlar[yer] = f"{anahtar} = {deger}"
+    gecici = CFG_PATH + ".yaziliyor"
+    with open(gecici, "w", encoding="utf-8") as f:
+        f.write("\n".join(satirlar))
+    os.replace(gecici, CFG_PATH)
+    if not CFG.has_section(bolum):
+        CFG.add_section(bolum)
     CFG.set(bolum, anahtar, deger)
 
 
@@ -2685,6 +2694,39 @@ def api_eposta_gonder(ctx, con):
         if not p or token not in SESSIONS:
             raise ApiHata("Oturum kapalı, tekrar giriş yapın.", 401)
     return {"ok": True, "alici": gunluk_ozet_gonder(pid, yetki=yetki)}
+
+
+@route("GET", "/api/sms_ayar", yonetici=True)
+def api_sms_ayar(ctx, con):
+    k = CFG["netgsm"] if CFG.has_section("netgsm") else {}
+    return {"saglayici": CFG.get("sms", "saglayici"), "kullanici_kodu": (k.get("kullanici_kodu") or "").strip(),
+            "baslik": (k.get("baslik") or "").strip(), "sifre_var": bool((k.get("sifre") or "").strip()), "deneme": DENEME}
+
+
+@route("POST", "/api/sms_ayar", yonetici=True)
+def api_sms_ayar_kaydet(ctx, con):
+    """Netgsm bilgilerini kaydeder ve SMS modunu netgsm yapar. Şifre ekrana hiç geri gönderilmez."""
+    if DENEME:
+        raise ApiHata("Deneme ortamında SMS ayarı yapılmaz (orada SMS hiç gitmez). Önce Deneme'den çıkın.")
+    v = ctx["veri"]
+    kod = re.sub(r"\s", "", str(v.get("kullanici_kodu") or ""))
+    baslik = str(v.get("baslik") or "").strip()
+    sifre = str(v.get("sifre") or "").strip()
+    if not re.fullmatch(r"[0-9A-Za-z_.-]{4,40}", kod):
+        raise ApiHata("Kullanıcı kodunu Netgsm'deki gibi yazın (genelde Netgsm'e giriş yaptığınız 850'li numara).")
+    if not baslik or len(baslik) > 11:
+        raise ApiHata("SMS başlığını Netgsm'deki gibi yazın (en fazla 11 karakter).")
+    if not sifre and not CFG.get("netgsm", "sifre", fallback="").strip():
+        raise ApiHata("Netgsm şifresini (API şifresi) yazın.")
+    _ayar_yaz("netgsm", "kullanici_kodu", kod)
+    _ayar_yaz("netgsm", "baslik", baslik)
+    if sifre:
+        _ayar_yaz("netgsm", "sifre", sifre)
+    _ayar_yaz("sms", "saglayici", "netgsm")
+    denetime_yaz(con, ctx["personel"]["id"], "SMS_AYARLANDI", None, {"saglayici": "netgsm", "kullanici_kodu": kod,
+                                                                     "baslik": baslik, "sifre_degisti": bool(sifre)})
+    con.commit()
+    return {"ok": True}
 
 
 @route("POST", "/api/sms_test", yonetici=True)
