@@ -457,12 +457,15 @@ async function yedekYukle(i) {
   if (f.odeme_durumu_degisen.length) kayip.push(`${f.odeme_durumu_degisen.length} veresiyenin ödeme durumu eski hâline dönecek (no: ${f.odeme_durumu_degisen.slice(0, 20).join(', ')}${f.odeme_durumu_degisen.length > 20 ? '…' : ''})`);
   if (f.kaybolan_kismi_odeme) kayip.push(`${f.kaybolan_kismi_odeme} kısmi ödeme kaydı kaybolacak`);
   if (f.kaybolan_kismi_iptal) kayip.push(`${f.kaybolan_kismi_iptal} kısmi ödeme geri alması kaybolacak (o ödemeler yeniden geçerli görünecek)`);
+  const tablolar = {hasta: 'hasta', islem: 'veresiye', islem_kalem: 'ilaç satırı', kismi_odeme: 'kısmi ödeme', kismi_iptal: 'kısmi ödeme geri alması'};
+  for (const [t, n] of Object.entries(f.farkli_ya_da_eklenecek || {})) kayip.push(`${n} ${tablolar[t] || t} kaydı şimdikiyle yedekte farklı (değişecek, kaybolacak ya da eklenecek)`);
+  if (f.zincir_ayrisik) kayip.push('DİKKAT: Bu yedek şimdiki kayıtların eski hâli değil, ayrı bir geçmişe ait (başka bilgisayardan ya da başka bir geri yüklemeden)');
   if (f.kaybolan_denetim_kaydi) kayip.push(`${f.kaybolan_denetim_kaydi} denetim kaydı geri yüklenen dosyada olmayacak`);
   if (!confirm(`Kayıtlar ${y.ad} yedeğindeki hâline döndürülecek.\n\n` + (kayip.length ? 'Şimdiki kayıtlara göre:\n- ' + kayip.join('\n- ') : 'Şimdiki kayıtlardan kaybolacak bir şey görünmüyor.')
     + `\n\nŞimdiki hâlin yedeği "Geri yüklemeden hemen önceki hâl" adıyla saklanır ve hiç silinmez; gerekirse ona geri dönebilirsiniz. Devam edilsin mi?`)) return;
   let onay = '';
-  if (kayip.length && (onay = prompt('Onaylı kayıtlar ya da ödemeler etkilenecek. Emin misiniz? Devam etmek için GERİ YÜKLE yazın:')) !== 'GERİ YÜKLE') return;
-  try { await api('/api/yedek_geri_yukle', {yol: y.yol, onay}); alert('Yedek geri yüklendi. Lütfen tekrar giriş yapın.'); location.reload(); }
+  if ((onay = prompt('Emin misiniz? Bekleyen bütün SMS kodları da geçersiz olacak. Devam etmek için GERİ YÜKLE yazın:')) !== 'GERİ YÜKLE') return;
+  try { await api('/api/yedek_geri_yukle', {yol: y.yol, onay, anahtar: f.anahtar}); alert('Yedek geri yüklendi. Lütfen tekrar giriş yapın.'); location.reload(); }
   catch (e) { alert(e.message); }
 }
 async function geriDon() {
