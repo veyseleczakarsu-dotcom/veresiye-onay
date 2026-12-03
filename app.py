@@ -287,7 +287,8 @@ CREATE TRIGGER IF NOT EXISTS ithal_denetim_silinmez BEFORE DELETE ON ithal_denet
 -- Kısmi ödemeler: tutar tutulmaz, sadece kısmi ödeme yapıldığı, zamanı, personeli ve notu
 CREATE TABLE IF NOT EXISTS kismi_odeme(
   id INTEGER PRIMARY KEY, islem_id INTEGER NOT NULL REFERENCES islem(id), zaman TEXT NOT NULL,
-  personel_id INTEGER REFERENCES personel(id), notu TEXT, tutar TEXT);
+  personel_id INTEGER REFERENCES personel(id), notu TEXT, tutar TEXT,
+  kalem_id INTEGER REFERENCES islem_kalem(id));  -- 1.0.33: doluysa bu kısmi ödeme o ilaca (satıra) ait
 CREATE TRIGGER IF NOT EXISTS kismi_odeme_degismez BEFORE UPDATE ON kismi_odeme
   BEGIN SELECT RAISE(ABORT, 'Kismi odeme kaydi degistirilemez'); END;
 CREATE TRIGGER IF NOT EXISTS kismi_odeme_silinmez BEFORE DELETE ON kismi_odeme
@@ -300,6 +301,22 @@ CREATE TRIGGER IF NOT EXISTS kismi_iptal_degismez BEFORE UPDATE ON kismi_iptal
   BEGIN SELECT RAISE(ABORT, 'Kismi odeme geri alma kaydi degistirilemez'); END;
 CREATE TRIGGER IF NOT EXISTS kismi_iptal_silinmez BEFORE DELETE ON kismi_iptal
   BEGIN SELECT RAISE(ABORT, 'Kismi odeme geri alma kaydi silinemez'); END;
+-- 1.0.33: ilaç ilaç ödeme. Bir veresiyenin tek bir ilacı (satırı) hastanın onayladığı talep ile "ödendi" olur.
+-- Asıl kayıt silinmez; yanlışsa yanına (hasta onaylı) geri alma kaydı eklenir.
+CREATE TABLE IF NOT EXISTS kalem_odeme(
+  id INTEGER PRIMARY KEY, kalem_id INTEGER NOT NULL REFERENCES islem_kalem(id), islem_id INTEGER NOT NULL REFERENCES islem(id),
+  zaman TEXT NOT NULL, personel_id INTEGER REFERENCES personel(id), notu TEXT, talep_id INTEGER);
+CREATE TRIGGER IF NOT EXISTS kalem_odeme_degismez BEFORE UPDATE ON kalem_odeme
+  BEGIN SELECT RAISE(ABORT, 'Ilac odeme kaydi degistirilemez'); END;
+CREATE TRIGGER IF NOT EXISTS kalem_odeme_silinmez BEFORE DELETE ON kalem_odeme
+  BEGIN SELECT RAISE(ABORT, 'Ilac odeme kaydi silinemez'); END;
+CREATE TABLE IF NOT EXISTS kalem_odeme_iptal(
+  id INTEGER PRIMARY KEY, kalem_odeme_id INTEGER NOT NULL UNIQUE REFERENCES kalem_odeme(id), zaman TEXT NOT NULL,
+  personel_id INTEGER REFERENCES personel(id), sebep TEXT, talep_id INTEGER, geri_alma_id INTEGER);
+CREATE TRIGGER IF NOT EXISTS kalem_odeme_iptal_degismez BEFORE UPDATE ON kalem_odeme_iptal
+  BEGIN SELECT RAISE(ABORT, 'Ilac odemesi geri alma kaydi degistirilemez'); END;
+CREATE TRIGGER IF NOT EXISTS kalem_odeme_iptal_silinmez BEFORE DELETE ON kalem_odeme_iptal
+  BEGIN SELECT RAISE(ABORT, 'Ilac odemesi geri alma kaydi silinemez'); END;
 
 -- Borçtan düşme / düzeltme talepleri: hasta SMS koduyla onaylamadan hiçbir ödeme yazılmaz
 CREATE TABLE IF NOT EXISTS odeme_talep(
@@ -357,29 +374,48 @@ CREATE TRIGGER IF NOT EXISTS onay_kodsuz_olmaz BEFORE UPDATE OF durum ON islem
 DROP TRIGGER IF EXISTS odeme_kodsuz_olmaz;
 DROP TRIGGER IF EXISTS kismi_odeme_kodsuz_olmaz;
 DROP TRIGGER IF EXISTS kismi_iptal_kodsuz_olmaz;
+DROP TRIGGER IF EXISTS geri_acma_kodsuz_olmaz;
+DROP TRIGGER IF EXISTS kalem_odeme_kodsuz_olmaz;
+DROP TRIGGER IF EXISTS kalem_iptal_kodsuz_olmaz;
 -- Borçtan düşme ancak bu kaydı "tamamen kapanacak" diye içeren, hastanın onayladığı talep ile yazılabilir
+-- (1.0.33: ya da talepte ilaçları tek tek ödenip kapanacak diye geçiyorsa ve gerçekten bütün ilaçları ödenmişse)
 CREATE TRIGGER odeme_kodsuz_olmaz BEFORE UPDATE OF odeme_zamani ON islem
   WHEN NEW.odeme_zamani IS NOT NULL AND NEW.odeme_zamani IS NOT OLD.odeme_zamani AND NEW.ithal_id IS NULL
     AND NOT EXISTS (SELECT 1 FROM odeme_talep t WHERE t.hasta_id = NEW.hasta_id AND t.durum = 'kullanildi'
                     AND t.onay_zamani = NEW.odeme_zamani
-                    AND EXISTS (SELECT 1 FROM json_each(t.plan, '$.tam') WHERE value = NEW.id))
+                    AND (EXISTS (SELECT 1 FROM json_each(t.plan, '$.tam') WHERE value = NEW.id)
+                         OR (EXISTS (SELECT 1 FROM json_each(t.plan, '$.ilac.kapanan') WHERE value = NEW.id)
+                             AND NOT EXISTS (SELECT 1 FROM islem_kalem k WHERE k.islem_id = NEW.id
+                                             AND NOT EXISTS (SELECT 1 FROM kalem_odeme o WHERE o.kalem_id = k.id
+                                                             AND NOT EXISTS (SELECT 1 FROM kalem_odeme_iptal c
+                                                                             WHERE c.kalem_odeme_id = o.id))))))
   BEGIN SELECT RAISE(ABORT, 'Hasta onayi olmadan borctan dusulemez'); END;
--- Düşülmüş borcu geri açmak: bu kaydı içeren onaylı düzeltme talebi ya da bu düşmeye bağlı kullanılmış geri alma kodu şart
-CREATE TRIGGER IF NOT EXISTS geri_acma_kodsuz_olmaz BEFORE UPDATE OF odeme_zamani ON islem
+-- Düşülmüş borcu geri açmak: bu kaydı içeren onaylı düzeltme talebi (ya da ödenmiş ilacının geri alınmasıyla açılması)
+-- ya da bu düşmeye bağlı kullanılmış geri alma kodu şart
+CREATE TRIGGER geri_acma_kodsuz_olmaz BEFORE UPDATE OF odeme_zamani ON islem
   WHEN OLD.odeme_zamani IS NOT NULL AND NEW.odeme_zamani IS NULL AND NEW.ithal_id IS NULL
     AND NOT EXISTS (SELECT 1 FROM odeme_talep t WHERE t.hasta_id = NEW.hasta_id AND t.durum = 'kullanildi'
                     AND t.onay_zamani >= OLD.odeme_zamani
-                    AND EXISTS (SELECT 1 FROM json_each(t.plan, '$.geri_ac') WHERE value = NEW.id))
+                    AND (EXISTS (SELECT 1 FROM json_each(t.plan, '$.geri_ac') WHERE value = NEW.id)
+                         OR EXISTS (SELECT 1 FROM json_each(t.plan, '$.ilac.acilan') WHERE value = NEW.id)))
     AND NOT EXISTS (SELECT 1 FROM geri_alma_kod g WHERE g.islem_id = NEW.id AND g.durum = 'kullanildi'
                     AND g.hedef_odeme_zamani = OLD.odeme_zamani)
   BEGIN SELECT RAISE(ABORT, 'Hasta onayi olmadan borc geri acilamaz'); END;
--- Kısmi ödeme: bu kaydı ve tutarını içeren onaylı talep şart; aynı talep aynı kayda ikinci kez kullanılamaz
+-- Kısmi ödeme: bu kaydı (ya da bu ilacı) ve tutarını içeren onaylı talep şart; aynı talep ikinci kez kullanılamaz
 CREATE TRIGGER kismi_odeme_kodsuz_olmaz BEFORE INSERT ON kismi_odeme
   WHEN (SELECT ithal_id FROM islem WHERE id = NEW.islem_id) IS NULL
-    AND (NOT EXISTS (SELECT 1 FROM odeme_talep t JOIN islem i ON i.id = NEW.islem_id
-                     WHERE t.hasta_id = i.hasta_id AND t.durum = 'kullanildi' AND t.onay_zamani = NEW.zaman
-                     AND json_extract(t.plan, '$.kismi."' || NEW.islem_id || '"') IS NOT NULL)
-         OR EXISTS (SELECT 1 FROM kismi_odeme WHERE islem_id = NEW.islem_id AND zaman = NEW.zaman))
+    AND (CASE WHEN NEW.kalem_id IS NULL THEN
+           NOT EXISTS (SELECT 1 FROM odeme_talep t JOIN islem i ON i.id = NEW.islem_id
+                       WHERE t.hasta_id = i.hasta_id AND t.durum = 'kullanildi' AND t.onay_zamani = NEW.zaman
+                       AND json_extract(t.plan, '$.kismi."' || NEW.islem_id || '"') IS NOT NULL)
+           OR EXISTS (SELECT 1 FROM kismi_odeme WHERE islem_id = NEW.islem_id AND zaman = NEW.zaman AND kalem_id IS NULL)
+         ELSE
+           NOT EXISTS (SELECT 1 FROM islem_kalem k WHERE k.id = NEW.kalem_id AND k.islem_id = NEW.islem_id)
+           OR NOT EXISTS (SELECT 1 FROM odeme_talep t JOIN islem i ON i.id = NEW.islem_id
+                          WHERE t.hasta_id = i.hasta_id AND t.durum = 'kullanildi' AND t.onay_zamani = NEW.zaman
+                          AND json_extract(t.plan, '$.ilac.kismi."' || NEW.kalem_id || '"') IS NOT NULL)
+           OR EXISTS (SELECT 1 FROM kismi_odeme WHERE kalem_id = NEW.kalem_id AND zaman = NEW.zaman)
+         END)
   BEGIN SELECT RAISE(ABORT, 'Hasta onayi olmadan kismi odeme yazilamaz'); END;
 -- Kısmi ödemeyi geri almak: bu kısmi ödemeyi içeren, aynı hastanın onaylı talebi şart
 CREATE TRIGGER kismi_iptal_kodsuz_olmaz BEFORE INSERT ON kismi_iptal
@@ -389,6 +425,33 @@ CREATE TRIGGER kismi_iptal_kodsuz_olmaz BEFORE INSERT ON kismi_iptal
                     AND t.hasta_id = i.hasta_id
                     AND json_extract(t.plan, '$.kismi_iptal."' || NEW.kismi_id || '"') IS NOT NULL)
   BEGIN SELECT RAISE(ABORT, 'Hasta onayi olmadan kismi odeme geri alinamaz'); END;
+-- İlaç ödendi: bu ilacı "ödenecek" diye içeren, aynı hastanın onaylı talebi şart; ilaç onaylı ve açık bir veresiyede
+-- olmalı ve şu an ödenmiş olmamalı
+CREATE TRIGGER kalem_odeme_kodsuz_olmaz BEFORE INSERT ON kalem_odeme
+  WHEN (SELECT ithal_id FROM islem WHERE id = NEW.islem_id) IS NULL
+    AND (NOT EXISTS (SELECT 1 FROM islem_kalem k JOIN islem i ON i.id = k.islem_id WHERE k.id = NEW.kalem_id
+                     AND k.islem_id = NEW.islem_id AND i.durum = 'onaylandi' AND i.odeme_zamani IS NULL)
+         OR NOT EXISTS (SELECT 1 FROM odeme_talep t JOIN islem i ON i.id = NEW.islem_id
+                        WHERE t.id = NEW.talep_id AND t.hasta_id = i.hasta_id AND t.durum = 'kullanildi'
+                        AND t.onay_zamani = NEW.zaman
+                        AND EXISTS (SELECT 1 FROM json_each(t.plan, '$.ilac.tam') WHERE value = NEW.kalem_id))
+         OR EXISTS (SELECT 1 FROM kalem_odeme o WHERE o.kalem_id = NEW.kalem_id
+                    AND NOT EXISTS (SELECT 1 FROM kalem_odeme_iptal c WHERE c.kalem_odeme_id = o.id)))
+  BEGIN SELECT RAISE(ABORT, 'Hasta onayi olmadan ilac odendi yazilamaz'); END;
+-- İlaç ödemesini geri almak: bu ilacı (ya da bu ödemeyle kapanan veresiyeyi) geri açan onaylı talep,
+-- ya da bu düşmeye bağlı kullanılmış geri alma kodu şart
+CREATE TRIGGER kalem_iptal_kodsuz_olmaz BEFORE INSERT ON kalem_odeme_iptal
+  WHEN (SELECT i.ithal_id FROM kalem_odeme o JOIN islem i ON i.id = o.islem_id WHERE o.id = NEW.kalem_odeme_id) IS NULL
+    AND NOT EXISTS (SELECT 1 FROM odeme_talep t JOIN kalem_odeme o ON o.id = NEW.kalem_odeme_id JOIN islem i ON i.id = o.islem_id
+                    WHERE t.id = NEW.talep_id AND t.durum = 'kullanildi' AND t.onay_zamani = NEW.zaman
+                    AND t.hasta_id = i.hasta_id
+                    AND (EXISTS (SELECT 1 FROM json_each(t.plan, '$.ilac.geri_ac') WHERE value = o.kalem_id)
+                         OR (o.zaman = i.odeme_zamani
+                             AND EXISTS (SELECT 1 FROM json_each(t.plan, '$.geri_ac') WHERE value = o.islem_id))))
+    AND NOT EXISTS (SELECT 1 FROM geri_alma_kod g JOIN kalem_odeme o ON o.id = NEW.kalem_odeme_id
+                    WHERE g.id = NEW.geri_alma_id AND g.islem_id = o.islem_id AND g.durum = 'kullanildi'
+                    AND g.hedef_odeme_zamani = o.zaman)
+  BEGIN SELECT RAISE(ABORT, 'Hasta onayi olmadan ilac odemesi geri alinamaz'); END;
 CREATE TRIGGER IF NOT EXISTS iptal_kilidi BEFORE UPDATE ON islem
   WHEN OLD.durum = 'iptal'
   BEGIN SELECT RAISE(ABORT, 'Iptal edilmis islem degistirilemez'); END;
@@ -556,6 +619,7 @@ def gunluk_ozet_metni(con):
     b_onay = say("SELECT COUNT(*) FROM islem WHERE durum='onaylandi' AND substr(onay_zamani,1,10)=?", bugun)
     b_dus = say("SELECT COUNT(*) FROM islem WHERE substr(odeme_zamani,1,10)=?", bugun)
     b_kismi = say("SELECT COUNT(*) FROM kismi_odeme WHERE substr(zaman,1,10)=?", bugun)
+    b_ilac = say("SELECT COUNT(*) FROM kalem_odeme WHERE substr(zaman,1,10)=?", bugun)
     satirlar = [
         f"{CFG.get('genel', 'eczane_adi')} - Veresiye Onay günlük kayıt özeti",
         "",
@@ -573,6 +637,7 @@ def gunluk_ozet_metni(con):
         f"Bugün onaylanan veresiye       : {b_onay}",
         f"Bugün borçtan düşülen          : {b_dus}",
         f"Bugün kısmi ödeme              : {b_kismi}",
+        f"Bugün tek tek ödenen ilaç      : {b_ilac}",
     ]
     anlam = anlamsal_kontrol(con)
     if anlam:
@@ -691,12 +756,13 @@ def anlamsal_kontrol(con):
     sorun = []
     olaylar = {}
     for r in con.execute("SELECT olay, islem_id FROM denetim WHERE islem_id IS NOT NULL AND olay IN "
-                         "('HASTA_KOD_ILE_ONAYLADI','DENEME_KAYDI','BORCTAN_DUSULDU','KISMI_ODEME')"):
+                         "('HASTA_KOD_ILE_ONAYLADI','DENEME_KAYDI','BORCTAN_DUSULDU','KISMI_ODEME','ILAC_ODENDI')"):
         olaylar.setdefault(r[1], set()).add(r[0])
     for r in con.execute("SELECT i.id, i.odeme_zamani, EXISTS(SELECT 1 FROM otp o WHERE o.islem_id=i.id AND "
                          "o.durum='kullanildi') AS kodlu, EXISTS(SELECT 1 FROM odeme_talep t WHERE t.hasta_id=i.hasta_id AND "
-                         "t.durum='kullanildi' AND t.onay_zamani=i.odeme_zamani AND EXISTS(SELECT 1 FROM json_each(t.plan,'$.tam') "
-                         "WHERE value=i.id)) AS talepli FROM islem i WHERE i.durum='onaylandi' AND i.ithal_id IS NULL"):
+                         "t.durum='kullanildi' AND t.onay_zamani=i.odeme_zamani AND (EXISTS(SELECT 1 FROM json_each(t.plan,'$.tam') "
+                         "WHERE value=i.id) OR EXISTS(SELECT 1 FROM json_each(t.plan,'$.ilac.kapanan') WHERE value=i.id))) AS talepli "
+                         "FROM islem i WHERE i.durum='onaylandi' AND i.ithal_id IS NULL"):
         o = olaylar.get(r["id"], set())
         if "DENEME_KAYDI" in o:
             continue
@@ -707,7 +773,8 @@ def anlamsal_kontrol(con):
     # her kısmi ödeme ve geri alınması, kendisini içeren hasta onaylı talebe tek tek bağlanır
     for r in con.execute("SELECT k.id, k.islem_id, EXISTS(SELECT 1 FROM odeme_talep t WHERE t.hasta_id=i.hasta_id AND "
                          "t.durum='kullanildi' AND t.onay_zamani=k.zaman AND "
-                         "json_extract(t.plan, '$.kismi.\"' || k.islem_id || '\"') IS NOT NULL) AS talepli "
+                         "CASE WHEN k.kalem_id IS NULL THEN json_extract(t.plan, '$.kismi.\"' || k.islem_id || '\"') "
+                         "ELSE json_extract(t.plan, '$.ilac.kismi.\"' || k.kalem_id || '\"') END IS NOT NULL) AS talepli "
                          "FROM kismi_odeme k JOIN islem i ON i.id=k.islem_id WHERE i.ithal_id IS NULL"):
         if "DENEME_KAYDI" in olaylar.get(r["islem_id"], set()):
             continue
@@ -720,6 +787,23 @@ def anlamsal_kontrol(con):
                          "WHERE i.ithal_id IS NULL"):
         if not r["talepli"] and "DENEME_KAYDI" not in olaylar.get(r["islem_id"], set()):
             sorun.append(f"{r['islem_id']} numaralı kaydın kısmi ödeme geri alması hasta onaylı bir talebe bağlı değil.")
+    # 1.0.33: ilaç ilaç ödemeler ve geri alınmaları
+    for r in con.execute("SELECT o.id, o.islem_id, EXISTS(SELECT 1 FROM odeme_talep t WHERE t.id=o.talep_id AND "
+                         "t.hasta_id=i.hasta_id AND t.durum='kullanildi' AND t.onay_zamani=o.zaman AND "
+                         "EXISTS(SELECT 1 FROM json_each(t.plan,'$.ilac.tam') WHERE value=o.kalem_id)) AS talepli "
+                         "FROM kalem_odeme o JOIN islem i ON i.id=o.islem_id WHERE i.ithal_id IS NULL"):
+        if "ILAC_ODENDI" not in olaylar.get(r["islem_id"], set()) or not r["talepli"]:
+            sorun.append(f"{r['islem_id']} numaralı kaydın bir ilacının ödemesinin arkasında hasta onaylı talep yok.")
+    for r in con.execute("SELECT c.id, o.islem_id, (EXISTS(SELECT 1 FROM odeme_talep t WHERE t.id=c.talep_id AND "
+                         "t.hasta_id=i.hasta_id AND t.durum='kullanildi' AND t.onay_zamani=c.zaman AND "
+                         "(EXISTS(SELECT 1 FROM json_each(t.plan,'$.ilac.geri_ac') WHERE value=o.kalem_id) OR "
+                         "EXISTS(SELECT 1 FROM json_each(t.plan,'$.geri_ac') WHERE value=o.islem_id))) OR "
+                         "EXISTS(SELECT 1 FROM geri_alma_kod g WHERE g.id=c.geri_alma_id AND g.islem_id=o.islem_id AND "
+                         "g.durum='kullanildi' AND g.hedef_odeme_zamani=o.zaman)) AS talepli "
+                         "FROM kalem_odeme_iptal c JOIN kalem_odeme o ON o.id=c.kalem_odeme_id JOIN islem i ON i.id=o.islem_id "
+                         "WHERE i.ithal_id IS NULL"):
+        if not r["talepli"]:
+            sorun.append(f"{r['islem_id']} numaralı kaydın bir ilaç ödemesinin geri alınması hasta onayına bağlı değil.")
     return sorun[:200]
 
 
@@ -776,6 +860,9 @@ def db_hazirla(yedekle=True):
                 _kolon_ekle(con, "geri_alma_kod", "hedef_odeme_zamani", "TEXT")
             if con.execute("SELECT 1 FROM sqlite_master WHERE name='ithal'").fetchone():
                 _kolon_ekle(con, "ithal", "kaynak_ilk_hash", "TEXT")
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='kismi_odeme'").fetchone():
+                _kolon_ekle(con, "kismi_odeme", "tutar", "TEXT")
+                _kolon_ekle(con, "kismi_odeme", "kalem_id", "INTEGER")  # 1.0.33: tetikleyiciden önce
         for ifade in _sema_ifadeleri(SEMA):
             con.execute(ifade)
         _kolon_ekle(con, "kismi_odeme", "tutar", "TEXT")  # 1.0.15 öncesi kısmi ödeme tablosu
@@ -1007,12 +1094,20 @@ GERCEK_SAGLAYICI = ("netgsm", "iletimerkezi")
 def islem_ozet(con, r):
     d = dict(r)
     d["kalemler"] = [dict(k) for k in con.execute(
-        "SELECT barkod, ilac_adi, adet, seri_no, skt, parti_no FROM islem_kalem WHERE islem_id=? ORDER BY id", (r["id"],))]
+        "SELECT k.id, k.barkod, k.ilac_adi, k.adet, k.seri_no, k.skt, k.parti_no, o.zaman AS odeme_zamani, "
+        "p.ad AS odeme_personel FROM islem_kalem k LEFT JOIN kalem_odeme o ON o.kalem_id=k.id AND NOT EXISTS "
+        "(SELECT 1 FROM kalem_odeme_iptal c WHERE c.kalem_odeme_id=o.id) LEFT JOIN personel p ON p.id=o.personel_id "
+        "WHERE k.islem_id=? GROUP BY k.id ORDER BY k.id", (r["id"],))]
     d["telefon_g"] = telefon_goster(d.get("telefon"))
     d["kismi_odemeler"] = [dict(k) for k in con.execute(
-        "SELECT k.id, k.zaman, k.notu, k.tutar, p.ad AS personel_adi, ki.zaman AS iptal_zamani, ki.sebep AS iptal_sebep "
-        "FROM kismi_odeme k LEFT JOIN personel p ON p.id=k.personel_id LEFT JOIN kismi_iptal ki ON ki.kismi_id=k.id "
+        "SELECT k.id, k.zaman, k.notu, k.tutar, k.kalem_id, kl.ilac_adi, p.ad AS personel_adi, ki.zaman AS iptal_zamani, "
+        "ki.sebep AS iptal_sebep FROM kismi_odeme k LEFT JOIN personel p ON p.id=k.personel_id "
+        "LEFT JOIN kismi_iptal ki ON ki.kismi_id=k.id LEFT JOIN islem_kalem kl ON kl.id=k.kalem_id "
         "WHERE k.islem_id=? ORDER BY k.id", (r["id"],))]
+    for k in d["kalemler"]:
+        k["kismi"] = [{"tutar": x["tutar"], "zaman": x["zaman"]} for x in d["kismi_odemeler"]
+                      if x["kalem_id"] == k["id"] and not x["iptal_zamani"]]
+    d["odenen_ilac"] = sum(1 for k in d["kalemler"] if k["odeme_zamani"])
     d["kanit"] = None
     if d["durum"] == "onaylandi":
         s = [(x[0] or "").strip().lower() for x in con.execute(
@@ -1223,7 +1318,30 @@ def _ithal_yeni_hareketler(con, k, ilk_hash, onceki):
                         "ORDER BY i.id LIMIT 1", (ilk_hash, src["id"])).fetchone()
         if not h:
             continue
-        g = {"hedef": h["id"], "eski_no": src["id"], "kismi": [], "iptal": []}
+        g = {"hedef": h["id"], "eski_no": src["id"], "kismi": [], "iptal": [], "ilac": [], "ilac_iptal": []}
+        # kaynak ilaç satırı -> buradaki satır (aynı sırayla aktarıldılar)
+        ks = [r[0] for r in k.execute("SELECT id FROM islem_kalem WHERE islem_id=? ORDER BY id", (src["id"],))]
+        hs = [r[0] for r in con.execute("SELECT id FROM islem_kalem WHERE islem_id=? ORDER BY id", (h["id"],))]
+        klmap = dict(zip(ks, hs)) if len(ks) == len(hs) else {}
+        if klmap and _tablo_var(k, "kalem_odeme"):
+            mevcut_o = {}
+            for x in con.execute("SELECT o.*, c.id AS iptal_id FROM kalem_odeme o LEFT JOIN kalem_odeme_iptal c "
+                                 "ON c.kalem_odeme_id=o.id WHERE o.islem_id=?", (h["id"],)):
+                mevcut_o.setdefault((x["kalem_id"], x["zaman"]), []).append(x)
+            ipt_var = _tablo_var(k, "kalem_odeme_iptal")
+            for x in k.execute("SELECT * FROM kalem_odeme WHERE islem_id=? ORDER BY id", (src["id"],)):
+                if x["kalem_id"] not in klmap:
+                    continue
+                anahtar = (klmap[x["kalem_id"]], _iso(x["zaman"], False))
+                eslesen = mevcut_o.get(anahtar) or []
+                hedef_o = eslesen.pop(0) if eslesen else None
+                kiptal = k.execute("SELECT * FROM kalem_odeme_iptal WHERE kalem_odeme_id=?", (x["id"],)).fetchone() \
+                    if ipt_var else None
+                if not hedef_o:
+                    g["ilac"].append({"kalem_id": anahtar[0], "zaman": anahtar[1], "personel_id": x["personel_id"],
+                                      "notu": x["notu"], "iptal": dict(kiptal) if kiptal else None})
+                elif kiptal and not hedef_o["iptal_id"]:
+                    g["ilac_iptal"].append({**dict(kiptal), "kalem_odeme_id": hedef_o["id"]})
         if h["durum"] == "bekliyor" and src["durum"] in ("onaylandi", "iptal"):
             g["durum"] = src
             var = {(x["gonderim"], x["kod_hash"]) for x in con.execute("SELECT gonderim, kod_hash FROM otp WHERE islem_id=?",
@@ -1247,10 +1365,11 @@ def _ithal_yeni_hareketler(con, k, ilk_hash, onceki):
                 kiptal = k.execute("SELECT * FROM kismi_iptal WHERE kismi_id=?", (x["id"],)).fetchone() if iptal_var else None
                 if not hedef_k:
                     g["kismi"].append({"zaman": anahtar[0], "tutar": tutar, "personel_id": x.get("personel_id"),
-                                       "notu": x.get("notu"), "iptal": dict(kiptal) if kiptal else None})
+                                       "notu": x.get("notu"), "iptal": dict(kiptal) if kiptal else None,
+                                       "kalem_id": klmap.get(x.get("kalem_id"))})
                 elif kiptal and not hedef_k["iptal_id"]:
                     g["iptal"].append({**dict(kiptal), "kismi_id": hedef_k["id"]})
-        if "durum" in g or "odeme" in g or g["kismi"] or g["iptal"]:
+        if "durum" in g or "odeme" in g or g["kismi"] or g["iptal"] or g["ilac"] or g["ilac_iptal"]:
             sonuc.append(g)
     return sonuc
 
@@ -1277,15 +1396,24 @@ def _ithal_hareket_uygula(con, guncel, P):
             con.execute("UPDATE islem SET odeme_zamani=?, odeme_personel_id=?, odeme_notu=? WHERE id=?",
                         (_iso(s.get("odeme_zamani")), P(s.get("odeme_personel_id")), s.get("odeme_notu"), g["hedef"]))
         for x in g["kismi"]:
-            yeni = con.execute("INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar) VALUES(?,?,?,?,?)",
-                               (g["hedef"], x["zaman"], P(x["personel_id"]), x["notu"], x["tutar"])).lastrowid
+            yeni = con.execute("INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar, kalem_id) VALUES(?,?,?,?,?,?)",
+                               (g["hedef"], x["zaman"], P(x["personel_id"]), x["notu"], x["tutar"], x.get("kalem_id"))).lastrowid
             if x["iptal"]:
                 g["iptal"].append({**x["iptal"], "kismi_id": yeni})
         for x in g["iptal"]:
             con.execute("INSERT INTO kismi_iptal(kismi_id, zaman, personel_id, sebep, talep_id) VALUES(?,?,?,?,NULL)",
                         (x["kismi_id"], _iso(x["zaman"], False), P(x.get("personel_id")), x.get("sebep")))
+        for x in g.get("ilac", []):
+            yeni = con.execute("INSERT INTO kalem_odeme(kalem_id, islem_id, zaman, personel_id, notu) VALUES(?,?,?,?,?)",
+                               (x["kalem_id"], g["hedef"], x["zaman"], P(x["personel_id"]), x["notu"])).lastrowid
+            if x["iptal"]:
+                g["ilac_iptal"].append({**x["iptal"], "kalem_odeme_id": yeni})
+        for x in g.get("ilac_iptal", []):
+            con.execute("INSERT INTO kalem_odeme_iptal(kalem_odeme_id, zaman, personel_id, sebep) VALUES(?,?,?,?)",
+                        (x["kalem_odeme_id"], _iso(x["zaman"], False), P(x.get("personel_id")), x.get("sebep")))
         ozet.append({"islem": g["hedef"], "eski_no": g["eski_no"], "durum": "durum" in g, "odeme": "odeme" in g,
-                     "kismi": len(g["kismi"]), "kismi_iptal": len(g["iptal"])})
+                     "kismi": len(g["kismi"]), "kismi_iptal": len(g["iptal"]), "ilac_odeme": len(g.get("ilac", [])),
+                     "ilac_odeme_iptal": len(g.get("ilac_iptal", []))})
     return ozet
 
 
@@ -1383,7 +1511,7 @@ def api_eski_kayit_birlestir(ctx, con):
         for i in k.execute("SELECT * FROM ilac"):
             con.execute("INSERT OR IGNORE INTO ilac(barkod, ad) VALUES(?,?)", (i["barkod"], i["ad"]))
         # işlemler (orijinal tarih ve personel bilgileriyle)
-        imap, kanitsiz = {}, 0
+        imap, kanitsiz, klmap = {}, 0, {}
         for i in alinacak:
             i = dict(i)
             yeni = con.execute(
@@ -1402,8 +1530,9 @@ def api_eski_kayit_birlestir(ctx, con):
                 except (TypeError, ValueError):
                     raise ApiHata("Kaynak dosyada geçersiz ilaç adedi var; bu dosya aktarılamaz.")
                 kk = {x: (str(kl[x])[:20] if x in kl.keys() and kl[x] is not None else None) for x in ("seri_no", "skt", "parti_no")}
-                con.execute("INSERT INTO islem_kalem(islem_id, barkod, ilac_adi, adet, seri_no, skt, parti_no) VALUES(?,?,?,?,?,?,?)",
-                            (yeni, kl["barkod"], str(kl["ilac_adi"]), adet, kk["seri_no"], kk["skt"], kk["parti_no"]))
+                klmap[kl["id"]] = con.execute(
+                    "INSERT INTO islem_kalem(islem_id, barkod, ilac_adi, adet, seri_no, skt, parti_no) VALUES(?,?,?,?,?,?,?)",
+                    (yeni, kl["barkod"], str(kl["ilac_adi"]), adet, kk["seri_no"], kk["skt"], kk["parti_no"])).lastrowid
             kodlu = False
             for o in k.execute("SELECT * FROM otp WHERE islem_id=? ORDER BY id", (i["id"],)):
                 o = dict(o)
@@ -1434,14 +1563,29 @@ def api_eski_kayit_birlestir(ctx, con):
                 if tutar:
                     tutar = tutar_bicim(tutar_kurus(tutar))
                 kmap[x["id"]] = con.execute(
-                    "INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar) VALUES(?,?,?,?,?)",
-                    (imap[x["islem_id"]], _iso(x["zaman"], False), P(x.get("personel_id")), x.get("notu"), tutar)).lastrowid
+                    "INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar, kalem_id) VALUES(?,?,?,?,?,?)",
+                    (imap[x["islem_id"]], _iso(x["zaman"], False), P(x.get("personel_id")), x.get("notu"), tutar,
+                     klmap.get(x.get("kalem_id")))).lastrowid
                 kismi_adet += 1
         if _tablo_var(k, "kismi_iptal"):
             for x in k.execute("SELECT * FROM kismi_iptal ORDER BY id"):
                 if x["kismi_id"] in kmap:
                     con.execute("INSERT INTO kismi_iptal(kismi_id, zaman, personel_id, sebep, talep_id) VALUES(?,?,?,?,NULL)",
                                 (kmap[x["kismi_id"]], _iso(x["zaman"], False), P(x["personel_id"]), x["sebep"]))
+        # ilaç ilaç ödemeler ve geri alınmaları (1.0.33 ve sonrası kaynak)
+        if _tablo_var(k, "kalem_odeme"):
+            komap = {}
+            for x in k.execute("SELECT * FROM kalem_odeme ORDER BY id"):
+                if x["islem_id"] in imap and x["kalem_id"] in klmap:
+                    komap[x["id"]] = con.execute(
+                        "INSERT INTO kalem_odeme(kalem_id, islem_id, zaman, personel_id, notu, talep_id) VALUES(?,?,?,?,?,NULL)",
+                        (klmap[x["kalem_id"]], imap[x["islem_id"]], _iso(x["zaman"], False), P(x["personel_id"]),
+                         x["notu"])).lastrowid
+            if _tablo_var(k, "kalem_odeme_iptal"):
+                for x in k.execute("SELECT * FROM kalem_odeme_iptal ORDER BY id"):
+                    if x["kalem_odeme_id"] in komap:
+                        con.execute("INSERT INTO kalem_odeme_iptal(kalem_odeme_id, zaman, personel_id, sebep) VALUES(?,?,?,?)",
+                                    (komap[x["kalem_odeme_id"]], _iso(x["zaman"], False), P(x["personel_id"]), x["sebep"]))
         guncellenen = _ithal_hareket_uygula(con, guncel, P)
         for d in kden:
             con.execute("INSERT INTO ithal_denetim(ithal_id, eski_id, zaman, personel_id, personel_adi, olay, eski_islem_id,"
@@ -2070,16 +2214,27 @@ def yedek_farki(con, k):
             return set()
     kaybolan_kismi = len(kume(con, "kismi_odeme") - kume(k, "kismi_odeme"))
     kaybolan_kismi_iptal = len(kume(con, "kismi_iptal") - kume(k, "kismi_iptal"))
+    kaybolan_ilac_odeme = len(kume(con, "kalem_odeme") - kume(k, "kalem_odeme"))
+    kaybolan_ilac_iptal = len(kume(con, "kalem_odeme_iptal") - kume(k, "kalem_odeme_iptal"))
     den = con.execute("SELECT COUNT(*) FROM denetim").fetchone()[0] - k.execute("SELECT COUNT(*) FROM denetim").fetchone()[0]
     # aynı numaralı satırın içeriği de karşılaştırılır (iki yönde): başka bir geçmişten gelen yedekte aynı no farklı kayıt olabilir
-    def icerik(c, tablo):
+    def kolonlar(c, tablo):
         try:
-            return {r[0]: tuple(r) for r in c.execute(f"SELECT * FROM {tablo}")}
+            return [r[1] for r in c.execute(f"PRAGMA table_info({tablo})")]
+        except sqlite3.DatabaseError:
+            return []
+
+    def icerik(c, tablo, kol):
+        try:
+            return {r[0]: tuple(r) for r in c.execute(f"SELECT {', '.join(kol)} FROM {tablo}")} if kol else {}
         except sqlite3.DatabaseError:
             return {}
     degisen = {}
-    for tablo in ("hasta", "islem", "islem_kalem", "kismi_odeme", "kismi_iptal"):
-        a, b = icerik(con, tablo), icerik(k, tablo)
+    for tablo in ("hasta", "islem", "islem_kalem", "kismi_odeme", "kismi_iptal", "kalem_odeme", "kalem_odeme_iptal"):
+        # eski sürümün yedeğinde sonradan eklenmiş (boş) sütunlar yok: ortak sütunlar karşılaştırılır
+        ka, kb = kolonlar(con, tablo), kolonlar(k, tablo)
+        ortak = [x for x in ka if x in kb] if kb else []
+        a, b = icerik(con, tablo, ortak or ka), icerik(k, tablo, ortak)
         n = sum(1 for i in a.keys() & b.keys() if a[i] != b[i]) + len(b.keys() ^ a.keys())
         if n:
             degisen[tablo] = n
@@ -2090,12 +2245,14 @@ def yedek_farki(con, k):
     son_y = son_k[1] if son_k else ""
     anahtar = sha256(f"{son_y}|{son_c[0] if son_c else ''}|{json.dumps(degisen, sort_keys=True)}")[:12]
     return {"kaybolan_onayli": kaybolan_onay, "odeme_durumu_degisen": odeme_degisen, "kaybolan_kismi_odeme": kaybolan_kismi,
-            "kaybolan_kismi_iptal": kaybolan_kismi_iptal, "kaybolan_denetim_kaydi": max(0, den),
+            "kaybolan_kismi_iptal": kaybolan_kismi_iptal, "kaybolan_ilac_odeme": kaybolan_ilac_odeme,
+            "kaybolan_ilac_odeme_iptal": kaybolan_ilac_iptal, "kaybolan_denetim_kaydi": max(0, den),
             "farkli_ya_da_eklenecek": degisen, "zincir_ayrisik": ayrisik, "anahtar": anahtar}
 
 
 def _kayip_var(f):
     return bool(f["kaybolan_onayli"] or f["odeme_durumu_degisen"] or f["kaybolan_kismi_odeme"] or f["kaybolan_kismi_iptal"]
+                or f.get("kaybolan_ilac_odeme") or f.get("kaybolan_ilac_odeme_iptal")
                 or f["farkli_ya_da_eklenecek"] or f["zincir_ayrisik"])
 
 
@@ -2409,19 +2566,31 @@ def bilgi_sms(con, pid, islem, mesaj, ek=None):
     return {"gonderildi": ok, "mesaj": mesaj, "telefon": telefon_goster(hasta["telefon"]), "hata": None if ok else ham[:300]}
 
 
+def aktif_kalem_odeme(con, kalem_id):
+    """Bu ilacın (satırın) şu an geçerli ödeme kaydı (geri alınmamış), yoksa None."""
+    return con.execute("SELECT o.* FROM kalem_odeme o WHERE o.kalem_id=? AND NOT EXISTS (SELECT 1 FROM kalem_odeme_iptal c "
+                       "WHERE c.kalem_odeme_id=o.id) ORDER BY o.id DESC LIMIT 1", (kalem_id,)).fetchone()
+
+
 def odeme_plani_coz(con, veri):
-    """Ekranda seçilen ödeme planını doğrular. kalemler: [{id, tur: tam|kismi, tutar}], geri_ac: [id] (düzeltme).
-    Hepsi aynı hastanın olmalı. Döner: (hasta_id, tamlar, kismiler{id: kuruş}, geri_aclar)."""
+    """Ekranda seçilen ödeme planını doğrular. kalemler: [{id, tur: tam|kismi, tutar}], geri_ac: [id] (düzeltme),
+    kismi_iptal: [kısmi ödeme id], ilaclar: [{id: ilaç satırı id, tur: tam|kismi, tutar}] (ilaç ilaç ödeme),
+    ilac_geri_al: [ilaç satırı id] (düzeltme). Hepsi aynı hastanın olmalı.
+    Döner: (hasta_id, tamlar, kismiler{id: kuruş}, geri_aclar, iptaller, ilac{tam, kismi, geri_ac, kapanan, acilan})."""
     try:
         kalemler = [(int(k["id"]), k.get("tur") or "tam", k.get("tutar")) for k in (veri.get("kalemler") or [])]
         geri_ac = sorted({int(x) for x in (veri.get("geri_ac") or [])})
         kismi_iptal = sorted({int(x) for x in (veri.get("kismi_iptal") or [])})
-    except (TypeError, ValueError, KeyError):
+        ilaclar = [(int(k["id"]), k.get("tur") or "tam", k.get("tutar")) for k in (veri.get("ilaclar") or [])]
+        ilac_geri = sorted({int(x) for x in (veri.get("ilac_geri_al") or [])})
+    except (TypeError, ValueError, KeyError, AttributeError):
         raise ApiHata("Geçersiz seçim.")
-    if not kalemler and not geri_ac and not kismi_iptal:
+    if not kalemler and not geri_ac and not kismi_iptal and not ilaclar and not ilac_geri:
         raise ApiHata("Hiçbir kayıt seçilmedi.")
     if len({k[0] for k in kalemler}) != len(kalemler) or set(geri_ac) & {k[0] for k in kalemler}:
         raise ApiHata("Aynı kayıt iki kez seçilmiş.")
+    if len({k[0] for k in ilaclar}) != len(ilaclar) or set(ilac_geri) & {k[0] for k in ilaclar}:
+        raise ApiHata("Aynı ilaç iki kez seçilmiş.")
     hastalar, tamlar, kismiler = set(), [], {}
     for i, tur, tutar in kalemler:
         x = con.execute("SELECT * FROM islem WHERE id=?", (i,)).fetchone()
@@ -2457,16 +2626,103 @@ def odeme_plani_coz(con, veri):
             raise ApiHata(f"{x['islem_id']} numaralı kaydın bu kısmi ödemesi zaten geri alınmış.")
         hastalar.add(x["hasta_id"])
         iptaller[k] = (x["islem_id"], x["tutar"], x["zaman"][:10])
+    # ilaç ilaç ödeme
+    toptan = {k[0] for k in kalemler} | set(geri_ac)
+    ilac = {"tam": [], "kismi": {}, "geri_ac": [], "kapanan": [], "acilan": []}
+    dokunulan = {}
+
+    def satir(kid):
+        x = con.execute("SELECT k.id, k.islem_id, k.ilac_adi, i.hasta_id, i.durum, i.odeme_zamani FROM islem_kalem k "
+                        "JOIN islem i ON i.id=k.islem_id WHERE k.id=?", (kid,)).fetchone()
+        if not x or x["durum"] != "onaylandi":
+            raise ApiHata("Seçilen ilaç onaylanmış bir veresiyede bulunamadı.")
+        if x["islem_id"] in toptan:
+            raise ApiHata(f"{x['islem_id']} numaralı kayıt hem kaydın tamamı için hem de ilaç ilaç seçilmiş. "
+                          "Bu kayıt için ikisinden birini seçin.")
+        hastalar.add(x["hasta_id"])
+        dokunulan[x["islem_id"]] = x["odeme_zamani"]
+        return x
+    for kid, tur, tutar in ilaclar:
+        x = satir(kid)
+        if x["odeme_zamani"]:
+            raise ApiHata(f"{x['islem_id']} numaralı kayıt zaten borçtan düşülmüş.")
+        if aktif_kalem_odeme(con, kid):
+            raise ApiHata(f"{x['islem_id']} numaralı kayıttaki {x['ilac_adi']} zaten ödenmiş.")
+        if tur == "tam":
+            ilac["tam"].append(kid)
+        elif tur == "kismi":
+            try:
+                ilac["kismi"][kid] = tutar_kurus(tutar)
+            except ApiHata:
+                raise ApiHata(f"{x['islem_id']} numaralı kayıttaki {x['ilac_adi']} için kısmi ödeme tutarını rakamla yazın "
+                              "(ör. 150 ya da 150,50).")
+        else:
+            raise ApiHata("Geçersiz ödeme türü.")
+    for kid in ilac_geri:
+        x = satir(kid)
+        if not aktif_kalem_odeme(con, kid):
+            raise ApiHata(f"{x['islem_id']} numaralı kayıttaki {x['ilac_adi']} ödenmiş görünmüyor, geri alınacak bir şey yok.")
+        ilac["geri_ac"].append(kid)
+    for iid, odeme_zamani in sorted(dokunulan.items()):
+        satirlar = [r[0] for r in con.execute("SELECT id FROM islem_kalem WHERE islem_id=?", (iid,))]
+        odenmis = {k for k in satirlar if aktif_kalem_odeme(con, k)}
+        if odeme_zamani:
+            # kapalı kayıtta bir ilacın ödemesi geri alınırsa kayıt tekrar açık borç olur; bu sadece kayıt
+            # ilaç ilaç ödenerek kapandıysa olur (toptan kapanan kayıt önce toptan geri açılır)
+            if odenmis != set(satirlar):
+                raise ApiHata(f"{iid} numaralı kayıt toptan borçtan düşülmüş. Tek bir ilacını geri almak için önce kaydı "
+                              "'Geri aç' ile tekrar açık borç yapın.")
+            ilac["acilan"].append(iid)
+        else:
+            sonra = (odenmis - set(ilac["geri_ac"])) | set(ilac["tam"])
+            if satirlar and set(satirlar) <= sonra:
+                ilac["kapanan"].append(iid)  # bütün ilaçları ödenmiş olacak: kayıt da kapanır
+    ilac["tam"].sort()
     if len(hastalar) != 1:
         raise ApiHata("Bütün kayıtlar aynı hastanın olmalı.")
-    return hastalar.pop(), sorted(tamlar), kismiler, geri_ac, iptaller
+    return hastalar.pop(), sorted(tamlar), kismiler, geri_ac, iptaller, ilac
 
 
-def odeme_sms_metni(eczane, tamlar, kismiler, geri_ac, kod, iptaller=None):
-    """Hastaya giden onay SMS'i. Hasta neyi onayladığını tam görsün diye her kayıt numarası ve her tutar yazılır
-    (uzun planda SMS birden fazla parça olarak gider)."""
+def kapatan_ilac_odemeleri(con, islem):
+    """Kaydı kapatan onayda (son ilaçları ödenerek kapandıysa) ödendi yazılan ilaçlar. Kayıt toptan geri açılınca
+    sadece bunlar geri alınır; daha önceki ayrı onaylarla ödenen ilaçlar ödenmiş kalır."""
+    if not islem["odeme_zamani"]:
+        return []
+    return con.execute(
+        "SELECT o.* FROM kalem_odeme o JOIN odeme_talep t ON t.id=o.talep_id WHERE o.islem_id=? AND o.zaman=? "
+        "AND t.onay_zamani=o.zaman AND t.durum='kullanildi' AND EXISTS (SELECT 1 FROM json_each(t.plan, '$.ilac.kapanan') "
+        "WHERE value=o.islem_id) AND NOT EXISTS (SELECT 1 FROM kalem_odeme_iptal c WHERE c.kalem_odeme_id=o.id) ORDER BY o.id",
+        (islem["id"], islem["odeme_zamani"])).fetchall()
+
+
+def ilac_adlari(con, kidler):
+    """{satır id: (veresiye no, ilaç adı)}"""
+    if not kidler:
+        return {}
+    return {r[0]: (r[1], r[2]) for r in con.execute(
+        f"SELECT id, islem_id, ilac_adi FROM islem_kalem WHERE id IN ({','.join('?' * len(kidler))})", list(kidler))}
+
+
+def _ilac_gruplari(kidler, adlar):
+    """Seçilen ilaç satırlarını veresiye no'ya göre, aynı ilacı adetle birleştirerek yazar:
+    'veresiye no 1: CONCOR x2, ARVELES'"""
+    g = {}
+    for kid in kidler:
+        iid, ad = adlar[kid]
+        g.setdefault(iid, {})
+        g[iid][ad] = g[iid].get(ad, 0) + 1
+    return "; ".join(f"veresiye no {iid}: " + ", ".join(a + (f" x{n}" if n > 1 else "") for a, n in d.items())
+                     for iid, d in sorted(g.items()))
+
+
+def odeme_sms_metni(eczane, tamlar, kismiler, geri_ac, kod, iptaller=None, ilac=None, adlar=None):
+    """Hastaya giden onay SMS'i. Hasta neyi onayladığını tam görsün diye her kayıt numarası, ilaç ilaç ödemede her ilacın
+    adı ve her tutar yazılır (uzun planda SMS birden fazla parça olarak gider)."""
     no = lambda l: ", ".join(str(i) for i in l)
-    toplam = tutar_bicim(sum(kismiler.values())) if kismiler else ""
+    ilac = ilac or {}
+    ikismi = {int(k): v for k, v in (ilac.get("kismi") or {}).items()}
+    tum_kismi = list(kismiler.values()) + list(ikismi.values())
+    toplam = tutar_bicim(sum(tum_kismi)) if tum_kismi else ""
     son = f"Onayliyorsaniz kodu eczane personeline soyleyin: {kod} . Kabul etmiyorsaniz soylemeyin."
     iptaller = iptaller or {}
     parca = []
@@ -2480,7 +2736,18 @@ def odeme_sms_metni(eczane, tamlar, kismiler, geri_ac, kod, iptaller=None):
         parca.append(f"tamamen kapanacak veresiye no: {no(tamlar)}")
     if kismiler:
         parca.append("kismi odeme: " + ", ".join(f"no {i}: {tutar_bicim(k)}" for i, k in sorted(kismiler.items())))
-    if len(kismiler) > 1:
+    if ilac.get("geri_ac"):
+        parca.append("odenmemis (borc) yapilacak ilaclar: " + _ilac_gruplari(ilac["geri_ac"], adlar))
+    if ilac.get("acilan"):
+        parca.append(f"bu nedenle tekrar acik borc olacak veresiye no: {no(ilac['acilan'])}")
+    if ilac.get("tam"):
+        parca.append("odenecek ilaclar: " + _ilac_gruplari(ilac["tam"], adlar))
+    if ilac.get("kapanan"):
+        parca.append(f"bununla butun ilaclari odenip tamamen kapanacak veresiye no: {no(ilac['kapanan'])}")
+    if ikismi:
+        parca.append("ilac icin kismi odeme: " + ", ".join(
+            f"veresiye no {adlar[k][0]} {adlar[k][1]}: {tutar_bicim(v)}" for k, v in sorted(ikismi.items())))
+    if len(tum_kismi) > 1:
         parca.append(f"kismi odemeler toplami: {toplam}")
     return f"{eczane}: Odemeniz icin {'; '.join(parca)}. {son}"
 
@@ -2490,10 +2757,12 @@ def _odeme_kodu_gonder(con, talep_id, hasta, plan, pid):
     tuz = secrets.token_hex(16)
     kismiler = {int(k): v for k, v in plan["kismi"].items()}
     iptaller = {int(k): tuple(v) for k, v in plan.get("kismi_iptal", {}).items()}
-    mesaj = odeme_sms_metni(CFG.get("genel", "eczane_adi"), plan["tam"], kismiler, plan["geri_ac"], kod, iptaller)
+    ilac = plan.get("ilac") or {}
+    adlar = ilac_adlari(con, set(ilac.get("tam", [])) | set(ilac.get("geri_ac", [])) | {int(k) for k in ilac.get("kismi", {})})
+    mesaj = odeme_sms_metni(CFG.get("genel", "eczane_adi"), plan["tam"], kismiler, plan["geri_ac"], kod, iptaller, ilac, adlar)
     if len(mesaj) > 900:  # kısaltıp ayrıntı kaybetmek yerine: daha az kayıtla, iki seferde yapılsın
-        raise ApiHata("Seçilen kayıtlar tek onay SMS'ine sığmıyor. Hasta her kaydı görebilsin diye kısaltma yapılmaz; "
-                      "kayıtların bir kısmını seçip iki seferde düşün.")
+        raise ApiHata("Seçilen kayıtlar/ilaçlar tek onay SMS'ine sığmıyor. Hasta her şeyi görebilsin diye kısaltma yapılmaz; "
+                      "bir kısmını seçip iki seferde düşün.")
     sms_sinir(hasta["telefon"])
     ok, ref, ham = sms_gonder(hasta["telefon"], mesaj)
     if not ok:
@@ -2512,8 +2781,8 @@ def api_odeme_talep(ctx, con):
     gercek_sms_sart()
     pid = ctx["personel"]["id"]
     v = ctx["veri"]
-    hasta_id, tamlar, kismiler, geri_ac, iptaller = odeme_plani_coz(con, v)
-    if (geri_ac or iptaller) and not ctx["personel"]["yonetici"]:
+    hasta_id, tamlar, kismiler, geri_ac, iptaller, ilac = odeme_plani_coz(con, v)
+    if (geri_ac or iptaller or ilac["geri_ac"]) and not ctx["personel"]["yonetici"]:
         raise ApiHata("Yapılmış bir ödemeyi geri almak için yönetici yetkisi gerekir.", 403)
     hasta = con.execute("SELECT * FROM hasta WHERE id=?", (hasta_id,)).fetchone()
     plan = {"tam": tamlar, "kismi": {str(i): k for i, k in kismiler.items()}, "geri_ac": geri_ac,
@@ -2522,7 +2791,9 @@ def api_odeme_talep(ctx, con):
                               for i in geri_ac},
             "not": (v.get("not") or "").strip() or None, "sebep": (v.get("sebep") or "").strip() or None,
             "hesap_imza": hesap_imzasi(con, hasta_id)}
-    if (geri_ac or iptaller) and not plan["sebep"]:
+    if any(ilac[x] for x in ilac):
+        plan["ilac"] = {**ilac, "kismi": {str(k): t for k, t in ilac["kismi"].items()}}
+    if (geri_ac or iptaller or ilac["geri_ac"]) and not plan["sebep"]:
         raise ApiHata("Düzeltme sebebini yazın.")
     con.execute("UPDATE odeme_talep SET durum='gecersiz' WHERE hasta_id=? AND durum='aktif'", (hasta_id,))
     kod, tuz, t, ref, maskeli = _odeme_kodu_gonder(con, None, hasta, plan, pid)
@@ -2541,7 +2812,8 @@ def api_odeme_talep(ctx, con):
 
 
 def _talep_yetki(ctx, plan):
-    if (plan.get("geri_ac") or plan.get("kismi_iptal")) and not ctx["personel"]["yonetici"]:
+    if (plan.get("geri_ac") or plan.get("kismi_iptal") or (plan.get("ilac") or {}).get("geri_ac")) \
+            and not ctx["personel"]["yonetici"]:
         raise ApiHata("Bu ödeme düzeltmesini sadece yönetici tamamlayabilir.", 403)
 
 
@@ -2554,7 +2826,14 @@ def hesap_imzasi(con, hasta_id):
                      (hasta_id,)).fetchall()
     ki = con.execute("SELECT c.id FROM kismi_iptal c JOIN kismi_odeme k ON k.id=c.kismi_id JOIN islem i ON i.id=k.islem_id "
                      "WHERE i.hasta_id=? ORDER BY c.id", (hasta_id,)).fetchall()
-    return sha256(json.dumps([tuple(h) if h else None, [tuple(x) for x in isl], [x[0] for x in ko], [x[0] for x in ki]]))[:16]
+    parca = [tuple(h) if h else None, [tuple(x) for x in isl], [x[0] for x in ko], [x[0] for x in ki]]
+    io = [x[0] for x in con.execute("SELECT o.id FROM kalem_odeme o JOIN islem i ON i.id=o.islem_id WHERE i.hasta_id=? "
+                                    "ORDER BY o.id", (hasta_id,))]
+    ic = [x[0] for x in con.execute("SELECT c.id FROM kalem_odeme_iptal c JOIN kalem_odeme o ON o.id=c.kalem_odeme_id "
+                                    "JOIN islem i ON i.id=o.islem_id WHERE i.hasta_id=? ORDER BY c.id", (hasta_id,))]
+    if io or ic:  # 1.0.33 (ilaç ilaç ödemesi olmayan hesapta özet eskisiyle aynı kalır)
+        parca += [io, ic]
+    return sha256(json.dumps(parca))[:16]
 
 
 def _plan_yeniden_dogrula(con, plan):
@@ -2563,6 +2842,10 @@ def _plan_yeniden_dogrula(con, plan):
     if plan.get("hesap_imza") and plan["hesap_imza"] != hesap_imzasi(con, sonuc[0]):
         raise ApiHata("Kod beklenirken bu hastanın hesabında ya da bilgisinde değişiklik oldu. "
                       "Hasta eski hâli onaylamış olur; ödeme ekranını kapatıp baştan başlayın.")
+    eski = plan.get("ilac") or {}
+    for x in ("kapanan", "acilan"):  # SMS'te yazan kapanma/açılma ile şimdiki hesap aynı olmalı
+        if sorted(eski.get(x) or []) != sorted(sonuc[5][x]):
+            raise ApiHata("Kod beklenirken bu hastanın hesabında değişiklik oldu. Ödeme ekranını kapatıp baştan başlayın.")
     return sonuc
 
 
@@ -2571,7 +2854,11 @@ def _plan_coz_kayitli(con, plan):
         "kalemler": [{"id": i, "tur": "tam"} for i in plan["tam"]] +
                     [{"id": int(i), "tur": "kismi", "tutar": tutar_bicim(k)} for i, k in plan["kismi"].items()],
         "geri_ac": plan["geri_ac"], "kismi_iptal": list(plan.get("kismi_iptal", {})),
-        "geri_ac_zaman": plan.get("geri_ac_zaman", {str(i): None for i in plan["geri_ac"]})})
+        "geri_ac_zaman": plan.get("geri_ac_zaman", {str(i): None for i in plan["geri_ac"]}),
+        "ilaclar": [{"id": k, "tur": "tam"} for k in (plan.get("ilac") or {}).get("tam", [])] +
+                   [{"id": int(k), "tur": "kismi", "tutar": tutar_bicim(t)}
+                    for k, t in ((plan.get("ilac") or {}).get("kismi") or {}).items()],
+        "ilac_geri_al": (plan.get("ilac") or {}).get("geri_ac", [])})
 
 
 @route("POST", r"/api/odeme_talep/(\d+)/tekrar")
@@ -2623,6 +2910,9 @@ def api_odeme_talep_onayla(ctx, con, tid):
     plan = json.loads(d["plan"])
     kismiler = {int(i): k for i, k in plan["kismi"].items()}
     _plan_yeniden_dogrula(con, plan)  # kod beklerken kayıtlar değişmiş olabilir
+    ilac = plan.get("ilac") or {}
+    ikismi = {int(k): v for k, v in (ilac.get("kismi") or {}).items()}
+    adlar = ilac_adlari(con, set(ilac.get("tam", [])) | set(ilac.get("geri_ac", [])) | set(ikismi))
     zaman = simdi()
     notu = plan.get("not")
     con.execute("UPDATE odeme_talep SET durum='kullanildi', onay_zamani=? WHERE id=?", (zaman, d["id"]))
@@ -2635,27 +2925,61 @@ def api_odeme_talep_onayla(ctx, con, tid):
                     (k, zaman, pid, plan.get("sebep"), d["id"]))
         denetime_yaz(con, pid, "KISMI_ODEME_GERI_ALINDI", iid, {"kismi_id": k, "tutar": tutar, "onceki_zaman": x["zaman"],
                      "onceki_not": x["notu"], "sebep": plan.get("sebep"), **ortak})
-    for i in plan["geri_ac"]:
+    for kid in ilac.get("geri_ac", []):
+        o = aktif_kalem_odeme(con, kid)
+        con.execute("INSERT INTO kalem_odeme_iptal(kalem_odeme_id, zaman, personel_id, sebep, talep_id) VALUES(?,?,?,?,?)",
+                    (o["id"], zaman, pid, plan.get("sebep"), d["id"]))
+        denetime_yaz(con, pid, "ILAC_ODEMESI_GERI_ALINDI", o["islem_id"], {
+            "kalem_id": kid, "ilac": adlar[kid][1], "kalem_odeme_id": o["id"], "onceki_zaman": o["zaman"],
+            "sebep": plan.get("sebep"), **ortak})
+    for i in plan["geri_ac"] + ilac.get("acilan", []):
         x = con.execute("SELECT * FROM islem WHERE id=?", (i,)).fetchone()
+        if i in plan["geri_ac"]:
+            # bu düşmeyle (aynı onayda) ödendi yazılan ilaçlar da geri açılır; daha önce ayrıca ödenenler ödenmiş kalır
+            for o in kapatan_ilac_odemeleri(con, x):
+                con.execute("INSERT INTO kalem_odeme_iptal(kalem_odeme_id, zaman, personel_id, sebep, talep_id) "
+                            "VALUES(?,?,?,?,?)", (o["id"], zaman, pid, plan.get("sebep"), d["id"]))
+                denetime_yaz(con, pid, "ILAC_ODEMESI_GERI_ALINDI", i, {
+                    "kalem_id": o["kalem_id"], "kalem_odeme_id": o["id"], "onceki_zaman": o["zaman"],
+                    "kayit_geri_acildigi_icin": True, "sebep": plan.get("sebep"), **ortak})
         con.execute("UPDATE islem SET odeme_zamani=NULL, odeme_personel_id=NULL, odeme_notu=NULL WHERE id=?", (i,))
         denetime_yaz(con, pid, "BORCTAN_DUSME_GERI_ALINDI", i, {"onceki_odeme_zamani": x["odeme_zamani"],
-                     "onceki_odeme_notu": x["odeme_notu"], "sebep": plan.get("sebep"), "duzeltme": True, **ortak})
+                     "onceki_odeme_notu": x["odeme_notu"], "sebep": plan.get("sebep"), "duzeltme": True,
+                     **({"ilac_odemesi_geri_alindigi_icin": True} if i not in plan["geri_ac"] else {}), **ortak})
     for i in plan["tam"]:
         con.execute("UPDATE islem SET odeme_zamani=?, odeme_personel_id=?, odeme_notu=? WHERE id=?", (zaman, pid, notu, i))
         denetime_yaz(con, pid, "BORCTAN_DUSULDU", i, {"zaman": zaman, "not": notu, **ortak})
+    for kid in ilac.get("tam", []):
+        iid = adlar[kid][0]
+        oid = con.execute("INSERT INTO kalem_odeme(kalem_id, islem_id, zaman, personel_id, notu, talep_id) VALUES(?,?,?,?,?,?)",
+                          (kid, iid, zaman, pid, notu, d["id"])).lastrowid
+        denetime_yaz(con, pid, "ILAC_ODENDI", iid, {"kalem_id": kid, "ilac": adlar[kid][1], "kalem_odeme_id": oid,
+                                                     "zaman": zaman, "not": notu, **ortak})
+    for i in ilac.get("kapanan", []):
+        con.execute("UPDATE islem SET odeme_zamani=?, odeme_personel_id=?, odeme_notu=? WHERE id=?", (zaman, pid, notu, i))
+        denetime_yaz(con, pid, "BORCTAN_DUSULDU", i, {"zaman": zaman, "not": notu, "butun_ilaclari_odendi": True, **ortak})
     for i, k in sorted(kismiler.items()):
         t = tutar_bicim(k)
         con.execute("INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar) VALUES(?,?,?,?,?)", (i, zaman, pid, notu, t))
         denetime_yaz(con, pid, "KISMI_ODEME", i, {"zaman": zaman, "tutar": t, "not": notu, **ortak})
+    for kid, k in sorted(ikismi.items()):
+        t, iid = tutar_bicim(k), adlar[kid][0]
+        con.execute("INSERT INTO kismi_odeme(islem_id, zaman, personel_id, notu, tutar, kalem_id) VALUES(?,?,?,?,?,?)",
+                    (iid, zaman, pid, notu, t, kid))
+        denetime_yaz(con, pid, "KISMI_ODEME", iid, {"zaman": zaman, "tutar": t, "not": notu, "kalem_id": kid,
+                                                    "ilac": adlar[kid][1], **ortak})
     denetime_yaz(con, pid, "ODEME_HASTA_ONAYLADI", None, {"talep": d["id"], "hasta_id": d["hasta_id"], "plan": plan,
                                                           "mesaj": d["mesaj"], "telefon": d["telefon"]})
     # bu kayıtlar için bekleyen eski geri alma kodları artık geçersiz (başka bir düşmeyi geri almasın)
-    for i in plan["tam"] + plan["geri_ac"]:
+    for i in plan["tam"] + plan["geri_ac"] + ilac.get("kapanan", []) + ilac.get("acilan", []):
         con.execute("UPDATE geri_alma_kod SET durum='gecersiz' WHERE islem_id=? AND durum='aktif'", (i,))
     con.commit()
+    tum_kismi = list(kismiler.values()) + list(ikismi.values())
     return {"ok": True, "tam": len(plan["tam"]), "kismi": len(kismiler), "geri_ac": len(plan["geri_ac"]),
-            "kismi_iptal": len(iptaller),
-            "toplam": tutar_bicim(sum(kismiler.values())) if kismiler else ""}
+            "kismi_iptal": len(iptaller), "ilac_tam": len(ilac.get("tam", [])), "ilac_kismi": len(ikismi),
+            "ilac_geri_ac": len(ilac.get("geri_ac", [])), "kapanan": len(ilac.get("kapanan", [])),
+            "acilan": len(ilac.get("acilan", [])),
+            "toplam": tutar_bicim(sum(tum_kismi)) if tum_kismi else ""}
 
 
 @route("POST", r"/api/islem/(\d+)/odeme_geri_al", yonetici=True)
@@ -2722,6 +3046,14 @@ def api_odeme_geri_onayla(ctx, con, iid):
         con.commit()
         raise ApiHata("Kod hatalı." + (" Deneme hakkı bitti, yeni kod gönderin." if bitti else ""))
     con.execute("UPDATE geri_alma_kod SET durum='kullanildi' WHERE id=?", (d["id"],))
+    zaman = simdi()
+    # bu düşmeyle (aynı onayda) ödendi yazılan ilaçlar da geri açılır; daha önce ayrıca ödenenler ödenmiş kalır
+    for o in kapatan_ilac_odemeleri(con, islem):
+        con.execute("INSERT INTO kalem_odeme_iptal(kalem_odeme_id, zaman, personel_id, sebep, geri_alma_id) VALUES(?,?,?,?,?)",
+                    (o["id"], zaman, pid, d["sebep"], d["id"]))
+        denetime_yaz(con, pid, "ILAC_ODEMESI_GERI_ALINDI", islem["id"], {
+            "kalem_id": o["kalem_id"], "kalem_odeme_id": o["id"], "onceki_zaman": o["zaman"], "kayit_geri_acildigi_icin": True,
+            "sebep": d["sebep"], "hasta_kodla_onayladi": True, "saglayici_ref": d["saglayici_ref"]})
     con.execute("UPDATE islem SET odeme_zamani=NULL, odeme_personel_id=NULL, odeme_notu=NULL WHERE id=?", (islem["id"],))
     # bu hastanın bekleyen ödeme talepleri eski duruma göre hazırlanmıştı: geçersiz
     con.execute("UPDATE odeme_talep SET durum='gecersiz' WHERE hasta_id=? AND durum='aktif'", (islem["hasta_id"],))
@@ -3001,12 +3333,15 @@ def dokum_html(con, hid, bas="", bit="", yonetici=True):
             return "Onay bekliyor"
         if x["odeme_zamani"]:
             return "<b class='ok'>Ödendi</b>"
-        return "<b class='no'>Açık</b>" + (" (kısmi ödemeli)" if aktif_kismi(x) else "")
+        return ("<b class='no'>Açık</b>" + (" (kısmi ödemeli)" if aktif_kismi(x) else "")
+                + (f" ({x['odenen_ilac']}/{len(x['kalemler'])} ilaç ödendi)" if x.get("odenen_ilac") else ""))
     def kismi(x):
-        return "<br>".join(f"{gun(k['zaman'])}: {esc(k['tutar'] or '-')}"
+        return "<br>".join(f"{gun(k['zaman'])}: {esc(k['tutar'] or '-')}" + (f" ({esc(k['ilac_adi'])})" if k.get("ilac_adi") else "")
                            + (" <s>geri alındı</s>" if k.get("iptal_zamani") else "") for k in x["kismi_odemeler"]) or ""
     def ilaclar(x):
-        return "<br>".join(esc(k["ilac_adi"]) + (f" ×{esc(k['adet'])}" if k["adet"] != 1 else "") for k in x["kalemler"])
+        return "<br>".join(esc(k["ilac_adi"]) + (f" ×{esc(k['adet'])}" if k["adet"] != 1 else "")
+                           + (f" <span class='ok'>(ödendi {gun(k['odeme_zamani'])})</span>"
+                              if k.get("odeme_zamani") and not x["odeme_zamani"] else "") for k in x["kalemler"])
     satirlar = "".join(
         f"<tr class='{'kapali' if x['odeme_zamani'] else ''}'><td>{x['id']}</td><td>{gun(x['olusturma'])}</td>"
         f"<td>{ilaclar(x)}</td>"
@@ -3056,6 +3391,7 @@ OLAY_ADI = {
     "ODEME_ONAY_KODU_GONDERILDI": "Ödeme için hastaya onay kodu gönderildi",
     "ODEME_HASTA_ONAYLADI": "Hasta ödemeyi kodla onayladı",
     "KISMI_ODEME_GERI_ALINDI": "Kısmi ödeme geri alındı (hasta kodla onayladı)",
+    "ILAC_ODENDI": "İlaç ödendi (hasta kodla onayladı)", "ILAC_ODEMESI_GERI_ALINDI": "İlaç ödemesi geri alındı (hasta kodla onayladı)",
     "YEDEKTEN_GERI_YUKLENDI": "Kayıtlar yedekten geri yüklendi", "EK_YEDEK_KLASORU": "İkinci yedek klasörü ayarlandı",
     "DENEME_KAYDI": "DENEME KAYDI (gerçek değil)", "DENEME_ORTAMI_KURULDU": "Deneme ortamı kuruldu",
     "DENEME_ORTAMINA_GECILDI": "Deneme ortamına geçildi",
@@ -3075,7 +3411,8 @@ KOD_DURUM = {"aktif": "Geçerli", "kullanildi": "Kullanıldı (onay verildi)", "
 def odeme_onaylari(con, iid):
     """Bu kayıttaki her borçtan düşme / kısmi ödeme / geri alma için hastanın hangi SMS'i kodla onayladığı."""
     sonuc, gorulen = [], set()
-    OLAYLAR = "('BORCTAN_DUSULDU','KISMI_ODEME','BORCTAN_DUSME_GERI_ALINDI','KISMI_ODEME_GERI_ALINDI')"
+    OLAYLAR = ("('BORCTAN_DUSULDU','KISMI_ODEME','BORCTAN_DUSME_GERI_ALINDI','KISMI_ODEME_GERI_ALINDI','ILAC_ODENDI',"
+               "'ILAC_ODEMESI_GERI_ALINDI')")
     satirlar = [(r, True) for r in con.execute(f"SELECT * FROM ithal_denetim WHERE islem_id=? AND olay IN {OLAYLAR} "
                                                "ORDER BY id", (iid,))]
     satirlar += [(r, False) for r in con.execute(f"SELECT * FROM denetim WHERE islem_id=? AND olay IN {OLAYLAR} ORDER BY id",
@@ -3094,7 +3431,11 @@ def odeme_onaylari(con, iid):
         elif v.get("hasta_kodla_onayladi"):
             t = con.execute("SELECT telefon, mesaj, saglayici, saglayici_ref, NULL AS onay_zamani FROM geri_alma_kod "
                             "WHERE islem_id=? AND durum='kullanildi' AND saglayici_ref IS ?", (iid, v.get("saglayici_ref"))).fetchone()
-        sonuc.append({"zaman": r["zaman"], "olay": r["olay"], "tutar": v.get("tutar"), "talep": v.get("talep"),
+        ilac = v.get("ilac")
+        if not ilac and v.get("kalem_id") and not ithal:
+            x = con.execute("SELECT ilac_adi FROM islem_kalem WHERE id=?", (v["kalem_id"],)).fetchone()
+            ilac = x[0] if x else None
+        sonuc.append({"zaman": r["zaman"], "olay": r["olay"], "tutar": v.get("tutar"), "talep": v.get("talep"), "ilac": ilac,
                       "telefon": t["telefon"] if t else None, "mesaj": t["mesaj"] if t else None,
                       "saglayici": t["saglayici"] if t else None, "saglayici_ref": t["saglayici_ref"] if t else v.get("saglayici_ref"),
                       "kodla": bool(t) or (ithal and bool(v.get("hasta_kodla_onayladi"))), "ithal": ithal,
@@ -3103,12 +3444,25 @@ def odeme_onaylari(con, iid):
     return sonuc
 
 
+def kalem_odeme_yazi(d, k):
+    """Belgede/dökümde bir ilaç satırının ödeme durumu."""
+    if k.get("odeme_zamani"):
+        y = f"<b class='ok'>Ödendi</b> {tarih_g(k['odeme_zamani'])}"
+    elif d.get("odeme_zamani"):
+        y = "<b class='ok'>Ödendi</b> (kayıtla birlikte)"
+    else:
+        y = "Ödenmedi" if d.get("durum") == "onaylandi" else "-"
+    for x in k.get("kismi") or []:
+        y += f"<br>Kısmi: {esc(x['tutar'])} ({tarih_g(x['zaman'])})"
+    return y
+
+
 def belge_html(con, iid, yonetici=True):
     d = api_islem_detay({"personel": {"yonetici": yonetici}}, con, iid)
     zincir = denetimi_dogrula(con)
     kalem = "".join(f"<tr><td>{i+1}</td><td>{esc(k['ilac_adi'])}</td><td>{esc(k['barkod'] or '-')}</td>"
                     f"<td>{esc(k.get('seri_no') or '-')}</td><td>{esc(k.get('skt') or '-')}</td><td>{esc(k.get('parti_no') or '-')}</td>"
-                    f"<td>{esc(k['adet'])}</td></tr>" for i, k in enumerate(d["kalemler"]))
+                    f"<td>{esc(k['adet'])}</td><td>{kalem_odeme_yazi(d, k)}</td></tr>" for i, k in enumerate(d["kalemler"]))
     sms = "".join(f"<tr><td>{tarih_g(s['gonderim'])}</td><td>{telefon_goster(s['telefon'])}</td><td>{esc(s['saglayici'])}</td>"
                   f"<td>{esc(s['saglayici_ref'])}</td><td>{KOD_DURUM.get(s['durum'], esc(s['durum']))}</td>"
                   f"<td>{esc(s['teslim_durumu'] or 'Sorgulanmadı')}{(' · ' + esc(s['teslim_zamani'])) if s['teslim_zamani'] else ''}</td></tr>"
@@ -3153,7 +3507,8 @@ def belge_html(con, iid, yonetici=True):
         satirlar.append(f"<tr><td>{tarih_g(g['zaman'])}</td><td>{esc(g['personel_adi'] or '-')}</td><td>{ne}</td></tr>")
     hasta_gecmis = ("<h2>Hasta bilgisinde yapılan düzeltmeler</h2><table><tr><th>Zaman</th><th>Personel</th><th>Değişiklik</th></tr>"
                     + "".join(satirlar) + "</table>") if satirlar else ""
-    kismi = "<br>".join(f"{tarih_g(k['zaman'])}" + (f" &middot; <b>{esc(k['tutar'])}</b>" if k["tutar"] else "") + f" &middot; {esc(k['personel_adi'] or '-')}" + (f" &middot; Not: {esc(k['notu'])}" if k["notu"] else "")
+    kismi = "<br>".join(f"{tarih_g(k['zaman'])}" + (f" &middot; {esc(k['ilac_adi'])}" if k.get("ilac_adi") else "")
+                        + (f" &middot; <b>{esc(k['tutar'])}</b>" if k["tutar"] else "") + f" &middot; {esc(k['personel_adi'] or '-')}" + (f" &middot; Not: {esc(k['notu'])}" if k["notu"] else "")
                         + (f" <b class='no'>&middot; GERİ ALINDI {tarih_g(k['iptal_zamani'])} (hasta kodla onayladı) &middot; Sebep: {esc(k['iptal_sebep'] or '-')}</b>" if k["iptal_zamani"] else "")
                         for k in d["kismi_odemeler"]) or "Yok"
     if d["durum"] == "onaylandi" and d["kanit"] == "sms":
@@ -3169,11 +3524,12 @@ def belge_html(con, iid, yonetici=True):
     odeme = (f"{tarih_g(d['odeme_zamani'])} &middot; {esc(d['odeme_personel_adi'])}" + (f" &middot; Not: {esc(d['odeme_notu'])}" if d["odeme_notu"] else "")
              if d["odeme_zamani"] else "Henüz borçtan düşülmedi")
     OLAY_K = {"BORCTAN_DUSULDU": "Borçtan düşüldü", "KISMI_ODEME": "Kısmi ödeme",
-              "BORCTAN_DUSME_GERI_ALINDI": "Borçtan düşme geri alındı", "KISMI_ODEME_GERI_ALINDI": "Kısmi ödeme geri alındı"}
+              "BORCTAN_DUSME_GERI_ALINDI": "Borçtan düşme geri alındı", "KISMI_ODEME_GERI_ALINDI": "Kısmi ödeme geri alındı",
+              "ILAC_ODENDI": "İlaç ödendi", "ILAC_ODEMESI_GERI_ALINDI": "İlaç ödemesi geri alındı"}
     oo = odeme_onaylari(con, iid)
     odeme_tablo = ("<h2>Ödeme hareketleri ve hastanın onayı</h2><table><tr><th>Zaman</th><th>Hareket</th><th>Hasta onayı</th>"
                    "<th>Telefon</th><th>Sağlayıcı mesaj no</th></tr>" + "".join(
-        f"<tr><td>{tarih_g(o['zaman'])}</td><td>{esc(OLAY_K.get(o['olay'], o['olay']))}{(' &middot; ' + esc(o['tutar'])) if o['tutar'] else ''}</td>"
+        f"<tr><td>{tarih_g(o['zaman'])}</td><td>{esc(OLAY_K.get(o['olay'], o['olay']))}{(' &middot; ' + esc(o['ilac'])) if o['ilac'] else ''}{(' &middot; ' + esc(o['tutar'])) if o['tutar'] else ''}</td>"
         f"<td>{('SMS koduyla onayladı' + (' (kaydı aktarılan dosyada)' if o['ithal'] else '')) if o['kodla'] else 'Kod kaydı yok (eski sürümde yapılmış)'}</td>"
         f"<td>{telefon_goster(o['telefon']) if o['telefon'] else '-'}</td><td>{esc(o['saglayici_ref'] or '-')}</td></tr>"
         + (f"<tr><td colspan='5' style='font-size:12px'>Hastanın onayladığı SMS: {esc(o['mesaj'])}</td></tr>" if o["mesaj"] and o["ilk"] else "")
@@ -3243,7 +3599,7 @@ th{{background:#eee}} .h{{font-family:Consolas,monospace;font-size:10px;word-bre
 <tr><td>Borçtan düşülme</td><td>{odeme}</td></tr>
 {f"<tr><td>Not</td><td>{esc(d['notlar'])}</td></tr>" if d['notlar'] else ""}
 </table>
-{hasta_gecmis}<h2>Alınan ilaçlar</h2><table><tr><th>#</th><th>İlaç</th><th>Barkod</th><th>Karekod seri no</th><th>Son kullanma</th><th>Parti no</th><th>Adet</th></tr>{kalem}</table>
+{hasta_gecmis}<h2>Alınan ilaçlar</h2><table><tr><th>#</th><th>İlaç</th><th>Barkod</th><th>Karekod seri no</th><th>Son kullanma</th><th>Parti no</th><th>Adet</th><th>Ödeme</th></tr>{kalem}</table>
 {odeme_tablo}
 <h2>Gönderilen onay SMS'leri</h2><table><tr><th>Gönderim</th><th>Telefon</th><th>Sağlayıcı</th><th>Sağlayıcı mesaj no</th><th>Kod durumu</th><th>Telefona teslim</th></tr>{sms}</table>
 <p style="font-size:12px">SMS metni: {esc(d['sms'][-1]['mesaj']) if d['sms'] else '-'}</p>
