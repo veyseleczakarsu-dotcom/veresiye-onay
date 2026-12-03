@@ -119,7 +119,7 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
   <div class="kart">
     <h2><span class="adim">2</span> İlaçlar</h2>
     <div class="satir">
-      <input id="barkod" class="buyuk" placeholder="Barkodu okutun" style="flex:1;min-width:260px" autocomplete="off"
+      <input id="barkod" class="buyuk" placeholder="Karekodu ya da barkodu okutun" style="flex:1;min-width:260px" autocomplete="off"
              onkeydown="if(event.key==='Enter'){event.preventDefault();barkodOkut()}">
       <button class="b" onclick="elleEkleGoster()">Barkodsuz ekle</button>
     </div>
@@ -780,25 +780,44 @@ async function barkodOkut() {
   const b = $('barkod').value.trim(); $('barkod').value = '';
   if (!b) return;
   const r = await api('/api/ilac?barkod=' + encodeURIComponent(b));
-  if (r.bulundu) { kalemEkle(b, r.ad); odakBarkod(); }
-  else { BILINMEYEN = b; $('bilBarkod').textContent = b; $('bilAd').value=''; goster('bilinmeyen'); $('bilAd').focus(); }
+  const kk = r.karekod && r.karekod.seri ? {seri: r.karekod.seri, skt: r.karekod.skt, parti: r.karekod.parti} : null;
+  if (kk && KALEMLER.some(k => k.seri === kk.seri && k.barkod === r.barkod)) {
+    mesaj('onayMesaj', 'hata', 'Bu kutu zaten okutuldu (aynı karekod). Aynı ilaçtan bir kutu daha varsa diğer kutuyu okutun.');
+    return odakBarkod();
+  }
+  if (kk && r.onceki_islem && r.onceki_islem.durum === 'onaylandi') {
+    mesaj('onayMesaj', 'hata', `Bu kutu (seri no ${kk.seri}) daha önce ${r.onceki_islem.no} numaralı veresiyede verilmiş ve hasta onaylamış. Aynı kutu iki kez verilemez.`);
+    return odakBarkod();
+  }
+  if (kk && r.onceki_islem && !confirm(`DİKKAT: Bu kutu (seri no ${kk.seri}) ${r.onceki_islem.no} numaralı, henüz onaylanmamış veresiyede de okutulmuş.\n\nYine de listeye eklensin mi?`)) return odakBarkod();
+  mesaj('onayMesaj');
+  if (r.bulundu) { kalemEkle(r.barkod, r.ad, kk); odakBarkod(); }
+  else { BILINMEYEN = r.barkod; BILINMEYEN_KK = kk; $('bilBarkod').textContent = r.barkod; $('bilAd').value=''; goster('bilinmeyen'); $('bilAd').focus(); }
 }
 async function bilinmeyenKaydet() {
   const ad = $('bilAd').value.trim(); if (!ad) return;
   await api('/api/ilac', {barkod: BILINMEYEN, ad});
-  kalemEkle(BILINMEYEN, ad); gizle('bilinmeyen'); odakBarkod();
+  kalemEkle(BILINMEYEN, ad, BILINMEYEN_KK); BILINMEYEN_KK = null; gizle('bilinmeyen'); odakBarkod();
 }
 function elleEkleGoster() { goster('elle'); $('elleAd').value=''; $('elleAd').focus(); }
 function elleEkle() { const ad = $('elleAd').value.trim(); if (!ad) return; kalemEkle('', ad); gizle('elle'); odakBarkod(); }
-function kalemEkle(barkod, ad) {
-  const v = KALEMLER.find(k => k.barkod && k.barkod === barkod);
-  if (v) v.adet++; else KALEMLER.push({barkod, ilac_adi: ad, adet: 1});
+let BILINMEYEN_KK = null;
+function kalemEkle(barkod, ad, kk) {
+  // karekodlu kutu: her kutu ayrı satır (seri numarası kutuya özeldir); düz barkod: adet artar
+  if (kk) KALEMLER.push({barkod, ilac_adi: ad, adet: 1, seri: kk.seri, skt: kk.skt, parti: kk.parti});
+  else {
+    const v = KALEMLER.find(k => k.barkod && k.barkod === barkod && !k.seri);
+    if (v) v.adet++; else KALEMLER.push({barkod, ilac_adi: ad, adet: 1});
+  }
   kalemCiz();
+}
+function karekodBilgi(k) {
+  return k.seri ? `<div class="soluk" style="font-size:12px">Karekod · Seri: ${esc(k.seri)}${k.skt ? ' · SKT: ' + esc(k.skt) : ''}${k.parti ? ' · Parti: ' + esc(k.parti) : ''}</div>` : '';
 }
 function kalemCiz() {
   const kilit = !!ISLEM_ID;
-  $('kalemler').innerHTML = KALEMLER.length ? KALEMLER.map((k,i) => `<tr><td><b>${esc(k.ilac_adi)}</b></td><td class="soluk">${esc(k.barkod||'-')}</td>
-    <td>${kilit ? k.adet : `<input type="number" min="1" max="999" value="${k.adet}" style="width:80px" onchange="KALEMLER[${i}].adet=Math.max(1,parseInt(this.value)||1)">`}</td>
+  $('kalemler').innerHTML = KALEMLER.length ? KALEMLER.map((k,i) => `<tr><td><b>${esc(k.ilac_adi)}</b>${karekodBilgi(k)}</td><td class="soluk">${esc(k.barkod||'-')}</td>
+    <td>${kilit || k.seri ? k.adet : `<input type="number" min="1" max="999" value="${k.adet}" style="width:80px" onchange="KALEMLER[${i}].adet=Math.max(1,parseInt(this.value)||1)">`}</td>
     <td>${kilit ? '' : `<button class="b tehlike" onclick="KALEMLER.splice(${i},1);kalemCiz()">Sil</button>`}</td></tr>`).join('')
     : '<tr><td colspan="4" class="soluk">Henüz ilaç okutulmadı.</td></tr>';
 }
@@ -933,7 +952,7 @@ async function detay(id) {
     <p><b>${esc(d.ad_soyad)}</b> · ${esc(d.telefon_g)}</p>
     <p>${durumEtiket(d)}</p>
     <p class="soluk">Açan: ${esc(d.personel_adi)} (${tarih(d.olusturma)})${d.onaylayan_adi ? ` · Kodu giren: ${esc(d.onaylayan_adi)}`:''}${d.notlar ? ` · Not: ${esc(d.notlar)}`:''}${d.odeme_notu ? ` · Ödeme notu: ${esc(d.odeme_notu)}`:''}</p>
-    <table><tr><th>İlaç</th><th>Barkod</th><th>Adet</th></tr>${d.kalemler.map(k => `<tr><td>${esc(k.ilac_adi)}</td><td>${esc(k.barkod||'-')}</td><td>${esc(k.adet)}</td></tr>`).join('')}</table>
+    <table><tr><th>İlaç</th><th>Barkod</th><th>Adet</th></tr>${d.kalemler.map(k => `<tr><td>${esc(k.ilac_adi)}${karekodBilgi({seri: k.seri_no, skt: k.skt, parti: k.parti_no})}</td><td>${esc(k.barkod||'-')}</td><td>${esc(k.adet)}</td></tr>`).join('')}</table>
     <h2 style="margin-top:16px">Geçmiş</h2>
     <table>${d.denetim.map(r => `<tr><td style="white-space:nowrap">${tarih(r.zaman)}</td><td>${esc(OLAY[r.olay]||r.olay)}${r.ithal ? ' <span class="soluk">(eski dosyadan)</span>' : ''}</td><td>${esc(r.personel_adi||'-')}</td></tr>`).join('')}</table>
     ${d.durum==='bekliyor' ? `<div class="mesaj m-bilgi" style="margin-top:12px"><b>Bu işlem hastanın onayını bekliyor.</b> Hastanın telefonuna gelen kodu girin ya da yeni kod gönderin.

@@ -258,7 +258,7 @@ CREATE TABLE IF NOT EXISTS islem(
 
 CREATE TABLE IF NOT EXISTS islem_kalem(
   id INTEGER PRIMARY KEY, islem_id INTEGER NOT NULL REFERENCES islem(id),
-  barkod TEXT, ilac_adi TEXT NOT NULL, adet INTEGER NOT NULL);
+  barkod TEXT, ilac_adi TEXT NOT NULL, adet INTEGER NOT NULL, seri_no TEXT, skt TEXT, parti_no TEXT);
 
 CREATE TABLE IF NOT EXISTS otp(
   id INTEGER PRIMARY KEY, islem_id INTEGER NOT NULL REFERENCES islem(id),
@@ -779,6 +779,8 @@ def db_hazirla(yedekle=True):
         for ifade in _sema_ifadeleri(SEMA):
             con.execute(ifade)
         _kolon_ekle(con, "kismi_odeme", "tutar", "TEXT")  # 1.0.15 öncesi kısmi ödeme tablosu
+        for k in ("seri_no", "skt", "parti_no"):  # 1.0.32: ilaç karekodu (İTS)
+            _kolon_ekle(con, "islem_kalem", k, "TEXT")
         if not DENEME:  # test modunda (SMS gitmeden) üretilmiş, henüz kullanılmamış kodlar gerçek kayıtlarda geçersiz
             for t in ("otp", "odeme_talep", "geri_alma_kod"):
                 con.execute(f"UPDATE {t} SET durum='gecersiz' WHERE durum='aktif' AND lower(trim(coalesce(saglayici,'')))"
@@ -961,7 +963,10 @@ def _iletimerkezi(telefon, mesaj):
 
 def sms_metni(eczane, kalemler, kod, islem_id):
     # Hastanın neyi onayladığını tam görmesi için TÜM ilaçlar yazılır (uzun listede SMS birden fazla parça olabilir)
-    liste = ", ".join(f"{k['ilac_adi']}" + (f" x{k['adet']}" if k["adet"] > 1 else "") for k in kalemler)
+    toplam = {}  # karekodla her kutu ayrı satır olur; SMS'te aynı ilaç birleştirilir
+    for k in kalemler:
+        toplam[k["ilac_adi"]] = toplam.get(k["ilac_adi"], 0) + k["adet"]
+    liste = ", ".join(a + (f" x{n}" if n > 1 else "") for a, n in toplam.items())
     return (f"{eczane} veresiye no {islem_id}: {liste}. Onay kodunuz: {kod} . "
             f"Bu kodu eczane personeline soylemeniz, bu ilaclari veresiye (borc) aldiginizi onayladiginiz anlamina gelir.")
 
@@ -1002,7 +1007,7 @@ GERCEK_SAGLAYICI = ("netgsm", "iletimerkezi")
 def islem_ozet(con, r):
     d = dict(r)
     d["kalemler"] = [dict(k) for k in con.execute(
-        "SELECT barkod, ilac_adi, adet FROM islem_kalem WHERE islem_id=? ORDER BY id", (r["id"],))]
+        "SELECT barkod, ilac_adi, adet, seri_no, skt, parti_no FROM islem_kalem WHERE islem_id=? ORDER BY id", (r["id"],))]
     d["telefon_g"] = telefon_goster(d.get("telefon"))
     d["kismi_odemeler"] = [dict(k) for k in con.execute(
         "SELECT k.id, k.zaman, k.notu, k.tutar, p.ad AS personel_adi, ki.zaman AS iptal_zamani, ki.sebep AS iptal_sebep "
@@ -1396,8 +1401,9 @@ def api_eski_kayit_birlestir(ctx, con):
                         raise ValueError
                 except (TypeError, ValueError):
                     raise ApiHata("Kaynak dosyada geçersiz ilaç adedi var; bu dosya aktarılamaz.")
-                con.execute("INSERT INTO islem_kalem(islem_id, barkod, ilac_adi, adet) VALUES(?,?,?,?)",
-                            (yeni, kl["barkod"], str(kl["ilac_adi"]), adet))
+                kk = {x: (str(kl[x])[:20] if x in kl.keys() and kl[x] is not None else None) for x in ("seri_no", "skt", "parti_no")}
+                con.execute("INSERT INTO islem_kalem(islem_id, barkod, ilac_adi, adet, seri_no, skt, parti_no) VALUES(?,?,?,?,?,?,?)",
+                            (yeni, kl["barkod"], str(kl["ilac_adi"]), adet, kk["seri_no"], kk["skt"], kk["parti_no"]))
             kodlu = False
             for o in k.execute("SELECT * FROM otp WHERE islem_id=? ORDER BY id", (i["id"],)):
                 o = dict(o)
@@ -1534,11 +1540,94 @@ def api_cikis(ctx, con):
     return {"ok": True}
 
 
+GS = "\x1d"
+_KAREKOD_SABIT = {"01": 14, "17": 6, "11": 6, "15": 6}
+_KAREKOD_DEGISKEN = ("21", "10")
+
+
+def _gtin_gecerli(g):
+    if not re.fullmatch(r"\d{14}", g):
+        return False
+    t = sum(int(c) * (3 if i % 2 == 0 else 1) for i, c in enumerate(g[:13]))
+    return (10 - t % 10) % 10 == int(g[13])
+
+
+def _skt_gecerli(x):
+    if not re.fullmatch(r"\d{6}", x):
+        return False
+    ay, gun = int(x[2:4]), int(x[4:6])
+    return 1 <= ay <= 12 and 0 <= gun <= 31
+
+
+def karekod_coz(metin):
+    """İlaç kutusundaki karekodu (GS1 DataMatrix, İTS) çözer: GTIN (01), seri no (21), son kullanma (17), parti (10).
+    Okuyucu ayraç karakterini (GS) göndermese de alanlar ayrılır. Karekod değilse None döner."""
+    s = (metin or "").strip()
+    s = re.sub(r"^\](d2|C1|Q3|e0)", "", s)  # okuyucunun eklediği sembol öneki
+    s = s.replace("<GS>", GS).replace("\u001d", GS).replace("|", GS)
+    if not s.startswith("01") or len(s) < 16:
+        return None
+
+    def coz(i, alanlar):
+        """Bütün geçerli bölmeleri döndürür (ayraç yoksa birden fazla olabilir)."""
+        while i < len(s) and s[i] == GS:
+            i += 1
+        if i == len(s):
+            return [alanlar] if "01" in alanlar else []
+        ai = s[i:i + 2]
+        if ai in alanlar:
+            return []
+        if ai in _KAREKOD_SABIT:
+            n = _KAREKOD_SABIT[ai]
+            d = s[i + 2:i + 2 + n]
+            if len(d) != n or (ai == "01" and not _gtin_gecerli(d)) or (ai != "01" and not _skt_gecerli(d)):
+                return []
+            return coz(i + 2 + n, {**alanlar, ai: d})
+        if ai in _KAREKOD_DEGISKEN:
+            bas = i + 2
+            gs = s.find(GS, bas)
+            if gs != -1 and gs - bas <= 20:
+                d = s[bas:gs]
+                return coz(gs, {**alanlar, ai: d}) if d else []
+            sonuc = []
+            for n in range(1, min(20, len(s) - bas) + 1):  # ayraç yok: bütün uygun bölmeler denenir
+                d = s[bas:bas + n]
+                if GS in d:
+                    break
+                sonuc += coz(bas + n, {**alanlar, ai: d})
+            return sonuc
+        return []
+
+    adaylar = coz(0, {})
+    if not adaylar:
+        return None
+    # ayraç yoksa en çok alanı (seri, son kullanma, parti) ayırabilen bölme seçilir
+    a = max(adaylar, key=lambda x: (len(x), len(x.get("21", ""))))
+    gtin = a["01"]
+    skt = None
+    if "17" in a:
+        y, m, g = 2000 + int(a["17"][:2]), int(a["17"][2:4]), int(a["17"][4:6])
+        skt = f"{y:04d}-{m:02d}" + (f"-{g:02d}" if g else "")
+    return {"gtin": gtin, "barkod": gtin[1:] if gtin.startswith("0") else gtin,
+            "seri": a.get("21"), "skt": skt, "parti": a.get("10")}
+
+
 @route("GET", "/api/ilac")
 def api_ilac_bul(ctx, con):
     b = (ctx["q"].get("barkod") or "").strip()
+    kk = karekod_coz(b)
+    if kk:
+        b = kk["barkod"]
     r = con.execute("SELECT * FROM ilac WHERE barkod=?", (b,)).fetchone()
-    return {"bulundu": bool(r), "barkod": b, "ad": r["ad"] if r else ""}
+    if not r and kk:
+        r = con.execute("SELECT * FROM ilac WHERE barkod=?", (kk["gtin"],)).fetchone()
+    sonuc = {"bulundu": bool(r), "barkod": b, "ad": r["ad"] if r else "", "karekod": kk}
+    if kk and kk["seri"]:  # bu kutu daha önce bir veresiyede verildi mi
+        o = con.execute("SELECT k.islem_id, i.durum FROM islem_kalem k JOIN islem i ON i.id=k.islem_id WHERE k.barkod=? "
+                        "AND k.seri_no=? AND i.durum<>'iptal' ORDER BY k.id DESC LIMIT 1", (b, kk["seri"])).fetchone()
+        if o:
+            sonuc["onceki_islem"] = {"no": o[0], "durum": o[1]}
+    return sonuc
 
 
 @route("POST", "/api/ilac")
@@ -2154,23 +2243,43 @@ def api_islem_ac(ctx, con):
         raise ApiHata("Önce hastayı seçin.")
     if not hasta["aktif"]:
         raise ApiHata("Bu hasta pasife alınmış. Hastalar ekranından tekrar aktif yapabilirsiniz.")
-    kalemler = []
+    kalemler, seriler = [], set()
     for k in v.get("kalemler") or []:
         ad = (k.get("ilac_adi") or "").strip()
         adet = int(k.get("adet") or 1)
         if not ad or adet < 1 or adet > 999:
             raise ApiHata("İlaç listesinde adı ya da adedi hatalı bir satır var.")
-        kalemler.append(((k.get("barkod") or "").strip() or None, ad, adet))
+        barkod = (k.get("barkod") or "").strip() or None
+        seri = (k.get("seri") or "").strip() or None
+        skt = (k.get("skt") or "").strip() or None
+        parti = (k.get("parti") or "").strip() or None
+        if any(x and (len(x) > 20 or not x.isprintable()) for x in (seri, parti)) or (skt and not re.fullmatch(r"\d{4}-\d{2}(-\d{2})?", skt)):
+            raise ApiHata("Karekod bilgisi hatalı bir satır var. O ilacı silip yeniden okutun.")
+        if seri:
+            if adet != 1:
+                raise ApiHata("Karekodlu kutunun adedi 1 olmalı; her kutuyu ayrı okutun.")
+            if (barkod, seri) in seriler:
+                raise ApiHata(f"{ad} kutusu (seri no {seri}) listede iki kez var.")
+            seriler.add((barkod, seri))
+            o = con.execute("SELECT k.islem_id FROM islem_kalem k JOIN islem i ON i.id=k.islem_id WHERE k.barkod IS ? "
+                            "AND k.seri_no=? AND i.durum='onaylandi' LIMIT 1", (barkod, seri)).fetchone()
+            if o:
+                raise ApiHata(f"{ad} kutusu (seri no {seri}) daha önce {o[0]} numaralı onaylı veresiyede verilmiş. "
+                              "Aynı kutu iki kez verilemez; kutuyu kontrol edin.")
+        kalemler.append((barkod, ad, adet, seri, skt, parti))
     if not kalemler:
         raise ApiHata("En az bir ilaç okutun.")
     cur = con.execute("INSERT INTO islem(hasta_id, personel_id, olusturma, notlar) VALUES(?,?,?,?)",
                       (hasta["id"], pid, simdi(), (v.get("notlar") or "").strip() or None))
     iid = cur.lastrowid
-    for b, ad, adet in kalemler:
-        con.execute("INSERT INTO islem_kalem(islem_id, barkod, ilac_adi, adet) VALUES(?,?,?,?)", (iid, b, ad, adet))
+    for b, ad, adet, seri, skt, parti in kalemler:
+        con.execute("INSERT INTO islem_kalem(islem_id, barkod, ilac_adi, adet, seri_no, skt, parti_no) VALUES(?,?,?,?,?,?,?)",
+                    (iid, b, ad, adet, seri, skt, parti))
     denetime_yaz(con, pid, "VERESIYE_ACILDI", iid, {
         "hasta_id": hasta["id"], "ad_soyad": hasta["ad_soyad"], "telefon": hasta["telefon"],
-        "kalemler": [{"barkod": b, "ilac_adi": a, "adet": n} for b, a, n in kalemler]})
+        "kalemler": [dict({"barkod": b, "ilac_adi": a, "adet": n},
+                          **({"seri_no": sr, "skt": sk, "parti_no": pa} if sr else {}))
+                     for b, a, n, sr, sk, pa in kalemler]})
     con.commit()
     islem = con.execute("SELECT * FROM islem WHERE id=?", (iid,)).fetchone()
     try:
@@ -2653,8 +2762,8 @@ def api_islemler(ctx, con):
     if q:
         rakam = re.sub(r"\D", "", q).lstrip("0")
         kosul.append("(ara(h.ad_soyad) LIKE ? OR (?<>'' AND h.telefon LIKE ?) OR CAST(i.id AS TEXT)=? OR EXISTS("
-                     "SELECT 1 FROM islem_kalem k WHERE k.islem_id=i.id AND (ara(k.ilac_adi) LIKE ? OR k.barkod=?)))")
-        par += [f"%{ara_bicim(q)}%", rakam, f"%{rakam}%", q, f"%{ara_bicim(q)}%", q]
+                     "SELECT 1 FROM islem_kalem k WHERE k.islem_id=i.id AND (ara(k.ilac_adi) LIKE ? OR k.barkod=? OR k.seri_no=?)))")
+        par += [f"%{ara_bicim(q)}%", rakam, f"%{rakam}%", q, f"%{ara_bicim(q)}%", q, q]
     sql = ISLEM_SORGU + (" WHERE " + " AND ".join(kosul) if kosul else "") + " ORDER BY i.id DESC LIMIT 300"
     return [maskele(ctx, islem_ozet(con, r)) for r in con.execute(sql, par)]
 
@@ -2997,8 +3106,9 @@ def odeme_onaylari(con, iid):
 def belge_html(con, iid, yonetici=True):
     d = api_islem_detay({"personel": {"yonetici": yonetici}}, con, iid)
     zincir = denetimi_dogrula(con)
-    kalem = "".join(f"<tr><td>{i+1}</td><td>{esc(k['ilac_adi'])}</td><td>{esc(k['barkod'] or '-')}</td><td>{esc(k['adet'])}</td></tr>"
-                    for i, k in enumerate(d["kalemler"]))
+    kalem = "".join(f"<tr><td>{i+1}</td><td>{esc(k['ilac_adi'])}</td><td>{esc(k['barkod'] or '-')}</td>"
+                    f"<td>{esc(k.get('seri_no') or '-')}</td><td>{esc(k.get('skt') or '-')}</td><td>{esc(k.get('parti_no') or '-')}</td>"
+                    f"<td>{esc(k['adet'])}</td></tr>" for i, k in enumerate(d["kalemler"]))
     sms = "".join(f"<tr><td>{tarih_g(s['gonderim'])}</td><td>{telefon_goster(s['telefon'])}</td><td>{esc(s['saglayici'])}</td>"
                   f"<td>{esc(s['saglayici_ref'])}</td><td>{KOD_DURUM.get(s['durum'], esc(s['durum']))}</td>"
                   f"<td>{esc(s['teslim_durumu'] or 'Sorgulanmadı')}{(' · ' + esc(s['teslim_zamani'])) if s['teslim_zamani'] else ''}</td></tr>"
@@ -3133,7 +3243,7 @@ th{{background:#eee}} .h{{font-family:Consolas,monospace;font-size:10px;word-bre
 <tr><td>Borçtan düşülme</td><td>{odeme}</td></tr>
 {f"<tr><td>Not</td><td>{esc(d['notlar'])}</td></tr>" if d['notlar'] else ""}
 </table>
-{hasta_gecmis}<h2>Alınan ilaçlar</h2><table><tr><th>#</th><th>İlaç</th><th>Barkod</th><th>Adet</th></tr>{kalem}</table>
+{hasta_gecmis}<h2>Alınan ilaçlar</h2><table><tr><th>#</th><th>İlaç</th><th>Barkod</th><th>Karekod seri no</th><th>Son kullanma</th><th>Parti no</th><th>Adet</th></tr>{kalem}</table>
 {odeme_tablo}
 <h2>Gönderilen onay SMS'leri</h2><table><tr><th>Gönderim</th><th>Telefon</th><th>Sağlayıcı</th><th>Sağlayıcı mesaj no</th><th>Kod durumu</th><th>Telefona teslim</th></tr>{sms}</table>
 <p style="font-size:12px">SMS metni: {esc(d['sms'][-1]['mesaj']) if d['sms'] else '-'}</p>
