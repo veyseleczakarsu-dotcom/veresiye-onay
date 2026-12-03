@@ -432,7 +432,7 @@ def baglan():
     return con
 
 
-YEDEK_ADI = re.compile(r"(veresiye|geriyukleme_oncesi)_\d{8}_\d{6}(_\d+)?\.db")
+YEDEK_ADI = re.compile(r"(veresiye|geriyukleme_oncesi|sifirlama_oncesi)_\d{8}_\d{6}(_\d+)?\.db")
 
 
 YEDEK_HATA = {"son": None}
@@ -1899,6 +1899,7 @@ def api_yedekler(ctx, con):
         for f in dosyalar[:40]:
             oz = _db_ozet(os.path.join(k, f)) or {}
             liste.append({"yol": os.path.join(k, f), "ad": f, "geri_yukleme_oncesi": f.startswith("geriyukleme_oncesi_"),
+                          "sifirlama_oncesi": f.startswith("sifirlama_oncesi_"),
                           "yer": "Bu bilgisayar" if i == 0 else "İkinci yedek klasörü",
                           "hasta": oz.get("hasta"), "islem": oz.get("islem"), "son_kayit": oz.get("son_kayit")})
     return {"yedekler": liste, "ek_klasor": ek_yedek_klasoru(), "ek_durum": EK_YEDEK, "yedek_klasoru": YEDEK_DIR,
@@ -2076,6 +2077,71 @@ def api_yedek_geri_yukle(ctx, con):
     SESSIONS.clear()
     ctx["cerez"] = ""
     return {"ok": True}
+
+
+def _kayit_sayilari(con):
+    say = lambda q: con.execute(q).fetchone()[0]
+    return {"hasta": say("SELECT COUNT(*) FROM hasta"), "veresiye": say("SELECT COUNT(*) FROM islem"),
+            "onayli": say("SELECT COUNT(*) FROM islem WHERE durum='onaylandi'"),
+            "acik_borc": say("SELECT COUNT(*) FROM islem WHERE durum='onaylandi' AND odeme_zamani IS NULL"),
+            "gercek_sms_ile_onayli": say("SELECT COUNT(DISTINCT islem_id) FROM otp WHERE durum='kullanildi' AND "
+                                         "lower(trim(coalesce(saglayici,''))) IN ('netgsm','iletimerkezi')"),
+            "personel": say("SELECT COUNT(*) FROM personel")}
+
+
+@route("POST", "/api/kayitlari_sifirla", yonetici=True)
+def api_kayitlari_sifirla(ctx, con):
+    """Gerçek kullanıma başlarken deneme amaçlı girilmiş bütün hasta ve veresiye kayıtlarını kaldırır.
+    Personel (şifreleriyle) ve ayarlar (SMS, e-posta) aynen kalır. Hiçbir şey geri dönülmez biçimde yok edilmez:
+    önceki hâl "sifirlama_oncesi_" yedeği olarak saklanır (otomatik silinmez). Yeni kayıt zinciri, eskisinin son
+    özetiyle (hash) başlar."""
+    say = _kayit_sayilari(con)
+    if ctx["veri"].get("onizle"):
+        return say
+    if ctx["veri"].get("onay") != "SIFIRLA":
+        raise ApiHata("Sıfırlamak için SIFIRLA yazılmalı.")
+    pid, ad = ctx["personel"]["id"], ctx["personel"]["ad"]
+    eski_son = con.execute("SELECT hash FROM denetim ORDER BY id DESC LIMIT 1").fetchone()
+    personel = [tuple(x) for x in con.execute("SELECT id, ad, pin_tuz, pin_hash, yonetici, aktif, olusturma FROM personel")]
+    con.commit()
+    arsiv = yedek_al("sifirlama_oncesi")
+    if not arsiv:
+        raise ApiHata("Önce şimdiki kayıtların yedeği alınamadı; hiçbir şey silinmedi. " + (YEDEK_HATA["son"] or ""))
+    gecici = os.path.join(VERI_DIR, "sifirlama_yeni.tmp")
+    try:
+        if os.path.exists(gecici):
+            os.remove(gecici)
+        y = sqlite3.connect(gecici)
+        y.row_factory = sqlite3.Row
+        for ifade in _sema_ifadeleri(SEMA):
+            y.execute(ifade)
+        y.executemany("INSERT INTO personel(id, ad, pin_tuz, pin_hash, yonetici, aktif, olusturma) VALUES(?,?,?,?,?,?,?)",
+                      personel)
+        denetime_yaz(y, pid, "KAYITLAR_SIFIRLANDI", None, {
+            "yapan": ad, "onceki_son_hash": eski_son[0] if eski_son else None,
+            "onceki_hal_yedegi": os.path.basename(arsiv), "silinen": say})
+        y.commit()
+        con.close()
+        hedef = sqlite3.connect(DB_PATH)
+        try:
+            y.backup(hedef)
+        finally:
+            hedef.close()
+            y.close()
+    finally:
+        try:
+            os.remove(gecici)
+        except OSError:
+            pass
+    db_hazirla(yedekle=False)
+    try:
+        os.remove(DEVIR_DOSYASI)
+    except OSError:
+        pass
+    db_saglik_kontrol()
+    SESSIONS.clear()
+    ctx["cerez"] = ""
+    return {"ok": True, "arsiv": os.path.basename(arsiv)}
 
 
 @route("POST", "/api/islem")
