@@ -112,6 +112,8 @@ en_fazla_deneme = 3
 tekrar_gonderme_bekleme_saniye = 2
 ; bir işlem için en fazla kaç kez kod gönderilebilir
 islem_basina_en_fazla_sms = 5
+; hastanın yetkili yakını onay verince hastanın kendisine de bilgi SMS'i gitsin mi (evet/hayir)
+yakin_isleminde_hastaya_bilgi = evet
 
 [netgsm]
 kullanici_kodu =
@@ -268,7 +270,8 @@ CREATE TABLE IF NOT EXISTS otp(
   deneme INTEGER NOT NULL DEFAULT 0,
   durum TEXT NOT NULL DEFAULT 'aktif',      -- aktif | kullanildi | gecersiz
   saglayici TEXT, saglayici_ref TEXT, saglayici_yanit TEXT,
-  teslim_durumu TEXT, teslim_zamani TEXT);
+  teslim_durumu TEXT, teslim_zamani TEXT,
+  yakin_id INTEGER);  -- 1.0.34: doluysa kod hastanın yetkili yakınına gitti
 
 -- Başka bir kayıt dosyasından birleştirilen veriler
 CREATE TABLE IF NOT EXISTS ithal(
@@ -318,13 +321,32 @@ CREATE TRIGGER IF NOT EXISTS kalem_odeme_iptal_degismez BEFORE UPDATE ON kalem_o
 CREATE TRIGGER IF NOT EXISTS kalem_odeme_iptal_silinmez BEFORE DELETE ON kalem_odeme_iptal
   BEGIN SELECT RAISE(ABORT, 'Ilac odemesi geri alma kaydi silinemez'); END;
 
+-- 1.0.34: hastanın yetkili yakını (eşi, çocuğu vb.). Yetki hastanın kendi telefonuna giden kodla bir kez verilir;
+-- sonra yakın gelince kod yakının telefonuna gider. Onaylı yakının kimliği değişmez, sadece yetkisi kaldırılabilir.
+CREATE TABLE IF NOT EXISTS yakin(
+  id INTEGER PRIMARY KEY, hasta_id INTEGER NOT NULL REFERENCES hasta(id), ad TEXT NOT NULL, yakinlik TEXT NOT NULL,
+  telefon TEXT NOT NULL, durum TEXT NOT NULL DEFAULT 'bekliyor',  -- bekliyor | aktif | gecersiz | kaldirildi
+  olusturma TEXT NOT NULL, personel_id INTEGER REFERENCES personel(id), kod_tuz TEXT, kod_hash TEXT, gonderim_ts REAL,
+  son_gecerlilik_ts REAL, deneme INTEGER NOT NULL DEFAULT 0, sms_sayisi INTEGER NOT NULL DEFAULT 1, saglayici TEXT,
+  saglayici_ref TEXT, mesaj TEXT, hasta_telefon TEXT, onay_zamani TEXT, onaylayan_id INTEGER,
+  kaldirma_zamani TEXT, kaldiran_id INTEGER, kaldirma_sebep TEXT, ithal_id INTEGER);
+CREATE TRIGGER IF NOT EXISTS yakin_silinmez BEFORE DELETE ON yakin
+  BEGIN SELECT RAISE(ABORT, 'Yakin kaydi silinemez'); END;
+CREATE TRIGGER IF NOT EXISTS yakin_kilidi BEFORE UPDATE ON yakin
+  WHEN OLD.durum IN ('aktif', 'kaldirildi') AND (OLD.durum = 'kaldirildi' OR NEW.durum NOT IN ('aktif', 'kaldirildi')
+    OR NEW.hasta_id IS NOT OLD.hasta_id OR NEW.ad IS NOT OLD.ad OR NEW.yakinlik IS NOT OLD.yakinlik
+    OR NEW.telefon IS NOT OLD.telefon OR NEW.kod_hash IS NOT OLD.kod_hash OR NEW.onay_zamani IS NOT OLD.onay_zamani
+    OR NEW.saglayici_ref IS NOT OLD.saglayici_ref OR NEW.mesaj IS NOT OLD.mesaj OR NEW.hasta_telefon IS NOT OLD.hasta_telefon
+    OR NEW.olusturma IS NOT OLD.olusturma)
+  BEGIN SELECT RAISE(ABORT, 'Onaylanmis yakin kaydi degistirilemez (sadece yetkisi kaldirilabilir)'); END;
+
 -- Borçtan düşme / düzeltme talepleri: hasta SMS koduyla onaylamadan hiçbir ödeme yazılmaz
 CREATE TABLE IF NOT EXISTS odeme_talep(
   id INTEGER PRIMARY KEY, hasta_id INTEGER NOT NULL REFERENCES hasta(id), personel_id INTEGER, olusturma TEXT NOT NULL,
   plan TEXT NOT NULL, telefon TEXT NOT NULL, mesaj TEXT, kod_tuz TEXT NOT NULL, kod_hash TEXT NOT NULL,
   gonderim_ts REAL NOT NULL, son_gecerlilik_ts REAL NOT NULL, sms_sayisi INTEGER NOT NULL DEFAULT 1,
   deneme INTEGER NOT NULL DEFAULT 0, durum TEXT NOT NULL DEFAULT 'aktif', saglayici TEXT, saglayici_ref TEXT,
-  onay_zamani TEXT);
+  onay_zamani TEXT, yakin_id INTEGER);  -- yakin_id doluysa kodu hastanın yetkili yakını onayladı
 
 -- Borçtan düşmeyi geri almak için hastaya giden onay kodları
 CREATE TABLE IF NOT EXISTS geri_alma_kod(
@@ -472,10 +494,11 @@ CREATE TRIGGER IF NOT EXISTS geri_alma_kod_silinmez BEFORE DELETE ON geri_alma_k
 CREATE TRIGGER IF NOT EXISTS tel_degisim_kilidi BEFORE UPDATE ON tel_degisim WHEN OLD.durum = 'kullanildi'
   BEGIN SELECT RAISE(ABORT, 'Kullanilmis kod kaydi degistirilemez'); END;
 -- Onayda kullanılmış kodun kaydı değiştirilemez (sadece teslim raporu eklenebilir)
-CREATE TRIGGER IF NOT EXISTS otp_kilidi BEFORE UPDATE ON otp
+DROP TRIGGER IF EXISTS otp_kilidi;
+CREATE TRIGGER otp_kilidi BEFORE UPDATE ON otp
   WHEN OLD.durum = 'kullanildi' AND (NEW.durum IS NOT OLD.durum OR NEW.telefon IS NOT OLD.telefon
     OR NEW.mesaj IS NOT OLD.mesaj OR NEW.gonderim IS NOT OLD.gonderim OR NEW.kod_hash IS NOT OLD.kod_hash
-    OR NEW.saglayici_ref IS NOT OLD.saglayici_ref OR NEW.islem_id IS NOT OLD.islem_id)
+    OR NEW.saglayici_ref IS NOT OLD.saglayici_ref OR NEW.islem_id IS NOT OLD.islem_id OR NEW.yakin_id IS NOT OLD.yakin_id)
   BEGIN SELECT RAISE(ABORT, 'Kullanilmis kod kaydi degistirilemez'); END;
 """
 
@@ -787,6 +810,28 @@ def anlamsal_kontrol(con):
                          "WHERE i.ithal_id IS NULL"):
         if not r["talepli"] and "DENEME_KAYDI" not in olaylar.get(r["islem_id"], set()):
             sorun.append(f"{r['islem_id']} numaralı kaydın kısmi ödeme geri alması hasta onaylı bir talebe bağlı değil.")
+    # 1.0.34: her yetkili yakının arkasında hastanın kendi koduyla verdiği yetki olayı olmalı; yakına giden kodla
+    # onaylanan her veresiye/ödeme, yetki verildikten sonra olmalı
+    yetkiler = set()
+    for r in con.execute("SELECT veri FROM denetim WHERE olay='YAKIN_YETKILENDIRILDI'"):
+        try:
+            yetkiler.add(json.loads(r[0]).get("yakin_id"))
+        except ValueError:
+            pass
+    for r in con.execute("SELECT id, hasta_id FROM yakin WHERE (durum IN ('aktif','kaldirildi') OR onay_zamani IS NOT NULL) "
+                         "AND ithal_id IS NULL"):
+        if r["id"] not in yetkiler:
+            sorun.append(f"Bir yetkili yakın kaydının (no {r['id']}) arkasında hastanın verdiği kod onayı yok.")
+    for r in con.execute("SELECT o.islem_id, y.id AS yid, y.onay_zamani AS yz, i.onay_zamani AS iz, y.hasta_id, i.hasta_id AS ih "
+                         "FROM otp o JOIN islem i ON i.id=o.islem_id LEFT JOIN yakin y ON y.id=o.yakin_id "
+                         "WHERE o.yakin_id IS NOT NULL AND o.durum='kullanildi' AND i.ithal_id IS NULL"):
+        if not r["yid"] or not r["yz"] or r["yz"] > (r["iz"] or "") or r["hasta_id"] != r["ih"]:
+            sorun.append(f"{r['islem_id']} numaralı kaydı onaylayan yakının, o an hastanın verdiği yetkisi yok.")
+    for r in con.execute("SELECT t.id, t.onay_zamani AS tz, y.id AS yid, y.onay_zamani AS yz, y.hasta_id, t.hasta_id AS th "
+                         "FROM odeme_talep t LEFT JOIN yakin y ON y.id=t.yakin_id WHERE t.yakin_id IS NOT NULL "
+                         "AND t.durum='kullanildi'"):
+        if not r["yid"] or not r["yz"] or r["yz"] > (r["tz"] or "") or r["hasta_id"] != r["th"]:
+            sorun.append(f"{r['id']} numaralı ödeme onayını veren yakının, o an hastanın verdiği yetkisi yok.")
     # 1.0.33: ilaç ilaç ödemeler ve geri alınmaları
     for r in con.execute("SELECT o.id, o.islem_id, EXISTS(SELECT 1 FROM odeme_talep t WHERE t.id=o.talep_id AND "
                          "t.hasta_id=i.hasta_id AND t.durum='kullanildi' AND t.onay_zamani=o.zaman AND "
@@ -860,6 +905,9 @@ def db_hazirla(yedekle=True):
                 _kolon_ekle(con, "geri_alma_kod", "hedef_odeme_zamani", "TEXT")
             if con.execute("SELECT 1 FROM sqlite_master WHERE name='ithal'").fetchone():
                 _kolon_ekle(con, "ithal", "kaynak_ilk_hash", "TEXT")
+            _kolon_ekle(con, "otp", "yakin_id", "INTEGER")  # 1.0.34: tetikleyiciden önce
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='odeme_talep'").fetchone():
+                _kolon_ekle(con, "odeme_talep", "yakin_id", "INTEGER")
             if con.execute("SELECT 1 FROM sqlite_master WHERE name='kismi_odeme'").fetchone():
                 _kolon_ekle(con, "kismi_odeme", "tutar", "TEXT")
                 _kolon_ekle(con, "kismi_odeme", "kalem_id", "INTEGER")  # 1.0.33: tetikleyiciden önce
@@ -873,6 +921,8 @@ def db_hazirla(yedekle=True):
                 con.execute(f"UPDATE {t} SET durum='gecersiz' WHERE durum='aktif' AND lower(trim(coalesce(saglayici,'')))"
                             " NOT IN ('netgsm','iletimerkezi')")
             con.execute("UPDATE tel_degisim SET durum='gecersiz' WHERE durum='aktif' AND coalesce(saglayici_ref,'') LIKE 'TEST-%'")
+            con.execute("UPDATE yakin SET durum='gecersiz' WHERE durum='bekliyor' AND lower(trim(coalesce(saglayici,'')))"
+                        " NOT IN ('netgsm','iletimerkezi')")
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
@@ -1048,40 +1098,51 @@ def _iletimerkezi(telefon, mesaj):
         return False, "", ham
 
 
-def sms_metni(eczane, kalemler, kod, islem_id):
-    # Hastanın neyi onayladığını tam görmesi için TÜM ilaçlar yazılır (uzun listede SMS birden fazla parça olabilir)
+def ilac_listesi_metni(kalemler):
     toplam = {}  # karekodla her kutu ayrı satır olur; SMS'te aynı ilaç birleştirilir
     for k in kalemler:
         toplam[k["ilac_adi"]] = toplam.get(k["ilac_adi"], 0) + k["adet"]
-    liste = ", ".join(a + (f" x{n}" if n > 1 else "") for a, n in toplam.items())
+    return ", ".join(a + (f" x{n}" if n > 1 else "") for a, n in toplam.items())
+
+
+def sms_metni(eczane, kalemler, kod, islem_id, hasta_adi=None):
+    # Hastanın neyi onayladığını tam görmesi için TÜM ilaçlar yazılır (uzun listede SMS birden fazla parça olabilir)
+    liste = ilac_listesi_metni(kalemler)
+    if hasta_adi:  # kod hastanın yetkili yakınına gidiyor
+        return (f"{eczane} veresiye no {islem_id}, {hasta_adi} adina: {liste}. Onay kodunuz: {kod} . "
+                f"Bu kodu eczane personeline soylemeniz, bu ilaclari {hasta_adi} adina veresiye (borc) aldiginizi "
+                f"onayladiginiz anlamina gelir.")
     return (f"{eczane} veresiye no {islem_id}: {liste}. Onay kodunuz: {kod} . "
             f"Bu kodu eczane personeline soylemeniz, bu ilaclari veresiye (borc) aldiginizi onayladiginiz anlamina gelir.")
 
 
-def kod_gonder(con, islem, personel_id):
+def kod_gonder(con, islem, personel_id, yakin=None):
     kalemler = [dict(r) for r in con.execute("SELECT * FROM islem_kalem WHERE islem_id=?", (islem["id"],))]
     hasta = con.execute("SELECT * FROM hasta WHERE id=?", (islem["hasta_id"],)).fetchone()
     con.execute("UPDATE otp SET durum='gecersiz' WHERE islem_id=? AND durum='aktif'", (islem["id"],))
     kod = f"{secrets.randbelow(1_000_000):06d}"
     tuz = secrets.token_hex(16)
-    mesaj = sms_metni(CFG.get("genel", "eczane_adi"), kalemler, kod, islem["id"])
-    sms_sinir(hasta["telefon"])
-    ok, ref, ham = sms_gonder(hasta["telefon"], mesaj)
+    hedef_tel = yakin["telefon"] if yakin else hasta["telefon"]
+    mesaj = sms_metni(CFG.get("genel", "eczane_adi"), kalemler, kod, islem["id"], hasta["ad_soyad"] if yakin else None)
+    sms_sinir(hedef_tel)
+    ok, ref, ham = sms_gonder(hedef_tel, mesaj)
     sure = CFG.getint("sms", "kod_suresi_dakika") * 60
     t = time.time()
     maskeli = mesaj.replace(kod, "******")
     cur = con.execute(
         "INSERT INTO otp(islem_id, telefon, mesaj, kod_tuz, kod_hash, gonderim, gonderim_ts, son_gecerlilik_ts,"
-        " durum, saglayici, saglayici_ref, saglayici_yanit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        (islem["id"], hasta["telefon"], maskeli, tuz, sha256(tuz + kod), simdi(), t, t + sure,
-         "aktif" if ok else "gecersiz", CFG.get("sms", "saglayici"), ref, ham[:2000]))
+        " durum, saglayici, saglayici_ref, saglayici_yanit, yakin_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (islem["id"], hedef_tel, maskeli, tuz, sha256(tuz + kod), simdi(), t, t + sure,
+         "aktif" if ok else "gecersiz", CFG.get("sms", "saglayici"), ref, ham[:2000], yakin["id"] if yakin else None))
     denetime_yaz(con, personel_id, "SMS_KODU_GONDERILDI" if ok else "SMS_GONDERILEMEDI", islem["id"], {
-        "otp_id": cur.lastrowid, "telefon": hasta["telefon"], "mesaj": maskeli,
-        "saglayici": CFG.get("sms", "saglayici"), "saglayici_ref": ref})
+        "otp_id": cur.lastrowid, "telefon": hedef_tel, "mesaj": maskeli,
+        "saglayici": CFG.get("sms", "saglayici"), "saglayici_ref": ref,
+        **({"yakin": yakin_ozet(yakin)} if yakin else {})})
     con.commit()
     if not ok:
         raise ApiHata("SMS gönderilemedi. Sağlayıcı yanıtı: " + ham[:300], 502)
-    sonuc = {"gonderildi": True, "telefon": telefon_goster(hasta["telefon"]), "sure_dakika": sure // 60}
+    sonuc = {"gonderildi": True, "telefon": telefon_goster(hedef_tel), "sure_dakika": sure // 60,
+             "yakin": yakin_ozet(yakin) if yakin else None}
     if test_modu():
         sonuc["test_kodu"] = kod
     return sonuc
@@ -1114,6 +1175,10 @@ def islem_ozet(con, r):
             "SELECT saglayici FROM otp WHERE islem_id=? AND durum='kullanildi'", (r["id"],))]
         # sadece bilinen gerçek SMS firmasıyla kullanılmış kod "SMS kanıtı" sayılır (boş/bilinmeyen sağlayıcı sayılmaz)
         d["kanit"] = "sms" if any(x in GERCEK_SAGLAYICI for x in s) else ("test" if "sahte" in s else "yok")
+        y = con.execute("SELECT y.id, y.ad, y.yakinlik, y.telefon, y.onay_zamani, y.durum FROM otp o JOIN yakin y ON "
+                        "y.id=o.yakin_id WHERE o.islem_id=? AND o.durum='kullanildi' ORDER BY o.id DESC LIMIT 1",
+                        (r["id"],)).fetchone()
+        d["onay_yakin"] = dict(y, telefon_g=telefon_goster(y["telefon"])) if y else None
     return d
 
 
@@ -1348,6 +1413,11 @@ def _ithal_yeni_hareketler(con, k, ilk_hash, onceki):
                                                                        (h["id"],))}
             g["otp"] = [dict(o) for o in k.execute("SELECT * FROM otp WHERE islem_id=? ORDER BY id", (src["id"],))
                         if (_iso(o["gonderim"], False), o["kod_hash"]) not in var]
+            for o in g["otp"]:
+                y = k.execute("SELECT * FROM yakin WHERE id=?", (o["yakin_id"],)).fetchone() \
+                    if o.get("yakin_id") and _tablo_var(k, "yakin") else None
+                o["_yakin"] = dict(y) if y else None
+            g["hasta"] = h["hasta_id"]
         if h["durum"] != "iptal" and (src["durum"] == "onaylandi" or h["durum"] == "onaylandi") \
                 and _iso(src.get("odeme_zamani")) != h["odeme_zamani"]:
             g["odeme"] = src
@@ -1374,17 +1444,35 @@ def _ithal_yeni_hareketler(con, k, ilk_hash, onceki):
     return sonuc
 
 
+def _ithal_yakin(con, y, hedef_hasta, ithal_id=None):
+    """Aktarılan kodun gittiği yetkili yakını bu dosyada bulur ya da (aktarıldığı belli olacak şekilde) ekler."""
+    if not y:
+        return None
+    r = con.execute("SELECT id FROM yakin WHERE hasta_id=? AND telefon=? AND onay_zamani IS ?",
+                    (hedef_hasta, y["telefon"], _iso(y.get("onay_zamani")))).fetchone()
+    if r:
+        return r[0]
+    return con.execute(
+        "INSERT INTO yakin(hasta_id, ad, yakinlik, telefon, durum, olusturma, kod_tuz, kod_hash, saglayici, saglayici_ref, mesaj,"
+        " hasta_telefon, onay_zamani, kaldirma_zamani, kaldirma_sebep, ithal_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (hedef_hasta, str(y["ad"]), str(y["yakinlik"]), y["telefon"],
+         y["durum"] if y["durum"] in ("aktif", "kaldirildi") else "gecersiz", _iso(y["olusturma"], False), y.get("kod_tuz"),
+         y.get("kod_hash"), y.get("saglayici"), y.get("saglayici_ref"), y.get("mesaj"), y.get("hasta_telefon"),
+         _iso(y.get("onay_zamani")), _iso(y.get("kaldirma_zamani")), y.get("kaldirma_sebep"), ithal_id or -1)).lastrowid
+
+
 def _ithal_hareket_uygula(con, guncel, P):
     ozet = []
     for g in guncel:
         for o in g.get("otp", []):
             con.execute("INSERT INTO otp(islem_id, telefon, mesaj, kod_tuz, kod_hash, gonderim, gonderim_ts,"
                         " son_gecerlilik_ts, deneme, durum, saglayici, saglayici_ref, saglayici_yanit, teslim_durumu,"
-                        " teslim_zamani) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        " teslim_zamani, yakin_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (g["hedef"], o["telefon"], o["mesaj"], o["kod_tuz"], o["kod_hash"], _iso(o["gonderim"], False),
                          o["gonderim_ts"], o["son_gecerlilik_ts"], o["deneme"],
                          "gecersiz" if o["durum"] == "aktif" else o["durum"], o["saglayici"], o["saglayici_ref"],
-                         o["saglayici_yanit"], o.get("teslim_durumu"), _iso(o.get("teslim_zamani"))))
+                         o["saglayici_yanit"], o.get("teslim_durumu"), _iso(o.get("teslim_zamani")),
+                         _ithal_yakin(con, o.get("_yakin"), g.get("hasta"))))
         if "durum" in g:
             s = g["durum"]
             con.execute("UPDATE islem SET durum=?, onay_zamani=?, onaylayan_id=?, iptal_zamani=?, iptal_eden_id=?, "
@@ -1537,13 +1625,16 @@ def api_eski_kayit_birlestir(ctx, con):
             for o in k.execute("SELECT * FROM otp WHERE islem_id=? ORDER BY id", (i["id"],)):
                 o = dict(o)
                 kodlu = kodlu or (o["durum"] == "kullanildi" and (o["saglayici"] or "").strip().lower() in GERCEK_SAGLAYICI)
+                ky = k.execute("SELECT * FROM yakin WHERE id=?", (o["yakin_id"],)).fetchone() \
+                    if o.get("yakin_id") and _tablo_var(k, "yakin") else None
                 con.execute("INSERT INTO otp(islem_id, telefon, mesaj, kod_tuz, kod_hash, gonderim, gonderim_ts,"
                             " son_gecerlilik_ts, deneme, durum, saglayici, saglayici_ref, saglayici_yanit, teslim_durumu,"
-                            " teslim_zamani) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            " teslim_zamani, yakin_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (yeni, o["telefon"], o["mesaj"], o["kod_tuz"], o["kod_hash"], _iso(o["gonderim"], False),
                              o["gonderim_ts"], o["son_gecerlilik_ts"], o["deneme"],
                              "gecersiz" if o["durum"] == "aktif" else o["durum"], o["saglayici"], o["saglayici_ref"],
-                             o["saglayici_yanit"], o.get("teslim_durumu"), _iso(o.get("teslim_zamani"))))
+                             o["saglayici_yanit"], o.get("teslim_durumu"), _iso(o.get("teslim_zamani")),
+                             _ithal_yakin(con, dict(ky) if ky else None, hmap[i["hasta_id"]], iid)))
             if i["durum"] == "onaylandi" and not kodlu:
                 kanitsiz += 1
             con.execute("UPDATE islem SET durum=?, onay_zamani=?, onaylayan_id=?, odeme_zamani=?, odeme_personel_id=?,"
@@ -2016,6 +2107,187 @@ def api_tel_onayla(ctx, con, hid):
     return {"ok": True, "telefon": d["yeni_telefon"], "telefon_g": telefon_goster(d["yeni_telefon"])}
 
 
+# ----------------------------------------------------------------- yetkili yakın (1.0.34)
+def yakin_aktif(con, hasta_id, yid):
+    """Kodun gideceği kişi: None = hastanın kendisi; değilse bu hastanın aktif (hasta onaylı) yakını olmalı."""
+    if yid in (None, "", 0, "0"):
+        return None
+    try:
+        yid = int(yid)
+    except (TypeError, ValueError):
+        raise ApiHata("Geçersiz yakın seçimi.")
+    y = con.execute("SELECT * FROM yakin WHERE id=?", (yid,)).fetchone()
+    if not y or y["hasta_id"] != hasta_id:
+        raise ApiHata("Seçilen yakın bu hastaya kayıtlı değil.")
+    if y["durum"] != "aktif":
+        raise ApiHata(f"{y['ad']} için hastanın verdiği yetki kaldırılmış ya da hiç onaylanmamış. "
+                      "Kodu hastanın kendisine gönderin ya da yakını yeniden ekletin.")
+    return y
+
+
+def yakin_hastaya_bilgi_acik():
+    return CFG.get("sms", "yakin_isleminde_hastaya_bilgi", fallback="evet").strip().lower() in ("evet", "1", "true", "acik")
+
+
+def yakin_ozet(y):
+    return {"id": y["id"], "ad": y["ad"], "yakinlik": y["yakinlik"], "telefon": y["telefon"],
+            "telefon_g": telefon_goster(y["telefon"])}
+
+
+def _yakin_kodu_gonder(con, y, hasta, pid):
+    kod = f"{secrets.randbelow(1_000_000):06d}"
+    tuz = secrets.token_hex(16)
+    mesaj = (f"{CFG.get('genel', 'eczane_adi')}: {y['ad']} ({y['yakinlik']}, tel {telefon_goster(y['telefon'])}) sizin "
+             f"adiniza veresiye ilac alabilsin ve odemelerinizi onaylayabilsin diye yetkili yakininiz olarak kaydedilmek "
+             f"isteniyor. Kabul ediyorsaniz kodu eczane personeline soyleyin: {kod} . Kabul etmiyorsaniz soylemeyin.")
+    sms_sinir(hasta["telefon"])
+    ok, ref, ham = sms_gonder(hasta["telefon"], mesaj)
+    if not ok:
+        denetime_yaz(con, pid, "SMS_GONDERILEMEDI", None, {"amac": "yakin_yetkisi", "hasta_id": hasta["id"], "yanit": ham[:300]})
+        con.commit()
+        print("SMS gönderilemedi:", ham[:300])
+        raise ApiHata("SMS gönderilemedi. Ayrıntı program_kayit.txt dosyasında.", 502)
+    return kod, tuz, time.time(), ref, mesaj.replace(kod, "******")
+
+
+@route("GET", r"/api/hasta/(\d+)/yakinlar")
+def api_yakinlar(ctx, con, hid):
+    return [dict(r, telefon_g=telefon_goster(r["telefon"])) for r in con.execute(
+        "SELECT y.id, y.ad, y.yakinlik, y.telefon, y.durum, y.olusturma, y.onay_zamani, y.kaldirma_zamani, y.kaldirma_sebep, "
+        "p.ad AS ekleyen FROM yakin y LEFT JOIN personel p ON p.id=y.personel_id WHERE y.hasta_id=? AND "
+        "(y.durum IN ('aktif','kaldirildi') OR (y.durum='bekliyor' AND y.son_gecerlilik_ts > ?)) ORDER BY y.id",
+        (int(hid), time.time()))]
+
+
+@route("POST", r"/api/hasta/(\d+)/yakin")
+def api_yakin_ekle(ctx, con, hid):
+    """Yakın ekleme: hastanın KENDİ telefonuna kod gider; hasta kodu söyleyince (ya da telefonla iletince) yakın yetkili olur."""
+    gercek_sms_sart()
+    pid = ctx["personel"]["id"]
+    h = con.execute("SELECT * FROM hasta WHERE id=?", (int(hid),)).fetchone()
+    if not h:
+        raise ApiHata("Hasta bulunamadı.", 404)
+    if not h["aktif"]:
+        raise ApiHata("Bu hasta pasife alınmış.")
+    v = ctx["veri"]
+    ad = " ".join(str(v.get("ad") or "").split())
+    yakinlik = " ".join(str(v.get("yakinlik") or "").split())
+    if len(ad) < 3 or len(ad) > 60:
+        raise ApiHata("Yakının adını ve soyadını yazın.")
+    if not yakinlik or len(yakinlik) > 30:
+        raise ApiHata("Yakınlığı yazın (ör. Eşi, Oğlu, Kızı).")
+    tel = telefon_duzelt(v.get("telefon"))
+    if tel == h["telefon"]:
+        raise ApiHata("Yakının telefonu hastanın kendi telefonuyla aynı olamaz.")
+    if con.execute("SELECT 1 FROM yakin WHERE hasta_id=? AND telefon=? AND durum='aktif'", (h["id"], tel)).fetchone():
+        raise ApiHata("Bu telefon bu hastanın yetkili yakını olarak zaten kayıtlı.")
+    if con.execute("SELECT COUNT(*) FROM yakin WHERE hasta_id=? AND durum='aktif'", (h["id"],)).fetchone()[0] >= 5:
+        raise ApiHata("Bir hastanın en fazla 5 yetkili yakını olabilir. Önce birinin yetkisini kaldırın.")
+    son = con.execute("SELECT MAX(gonderim_ts) FROM yakin WHERE hasta_id=?", (h["id"],)).fetchone()[0]
+    if son and time.time() - son < CFG.getint("sms", "tekrar_gonderme_bekleme_saniye"):
+        raise ApiHata("Yeni kod için biraz bekleyin.")
+    con.execute("UPDATE yakin SET durum='gecersiz' WHERE hasta_id=? AND durum='bekliyor'", (h["id"],))
+    y = {"ad": ad, "yakinlik": yakinlik, "telefon": tel}
+    kod, tuz, t, ref, maskeli = _yakin_kodu_gonder(con, y, h, pid)
+    yid = con.execute("INSERT INTO yakin(hasta_id, ad, yakinlik, telefon, olusturma, personel_id, kod_tuz, kod_hash, gonderim_ts,"
+                      " son_gecerlilik_ts, saglayici, saglayici_ref, mesaj, hasta_telefon) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (h["id"], ad, yakinlik, tel, simdi(), pid, tuz, sha256(tuz + kod), t,
+                       t + CFG.getint("sms", "kod_suresi_dakika") * 60, CFG.get("sms", "saglayici"), ref, maskeli,
+                       h["telefon"])).lastrowid
+    denetime_yaz(con, pid, "YAKIN_YETKI_KODU_GONDERILDI", None, {"hasta_id": h["id"], "yakin_id": yid, **y,
+                                                                  "hasta_telefon": h["telefon"], "mesaj": maskeli,
+                                                                  "saglayici_ref": ref})
+    con.commit()
+    r = {"yakin_id": yid, "telefon": telefon_goster(h["telefon"]), "mesaj": maskeli}
+    if test_modu():
+        r["test_kodu"] = kod
+    return r
+
+
+@route("POST", r"/api/yakin/(\d+)/tekrar")
+def api_yakin_tekrar(ctx, con, yid):
+    gercek_sms_sart()
+    pid = ctx["personel"]["id"]
+    y = con.execute("SELECT * FROM yakin WHERE id=?", (int(yid),)).fetchone()
+    if not y or y["durum"] not in ("bekliyor", "gecersiz") or y["onay_zamani"]:
+        raise ApiHata("Bu yakın için bekleyen bir onay yok.")
+    h = con.execute("SELECT * FROM hasta WHERE id=?", (y["hasta_id"],)).fetchone()
+    if h["telefon"] != y["hasta_telefon"]:
+        raise ApiHata("Hastanın telefonu bu arada değişmiş. Yakını yeniden ekleyin.")
+    if time.time() - (y["gonderim_ts"] or 0) < CFG.getint("sms", "tekrar_gonderme_bekleme_saniye"):
+        raise ApiHata("Yeni kod için biraz bekleyin.")
+    if y["sms_sayisi"] >= CFG.getint("sms", "islem_basina_en_fazla_sms"):
+        raise ApiHata("Bu yakın için gönderilebilecek en fazla SMS sayısına ulaşıldı. Yakını yeniden ekleyin.")
+    con.execute("UPDATE yakin SET durum='gecersiz' WHERE hasta_id=? AND durum='bekliyor' AND id<>?", (h["id"], y["id"]))
+    kod, tuz, t, ref, maskeli = _yakin_kodu_gonder(con, y, h, pid)
+    con.execute("UPDATE yakin SET kod_tuz=?, kod_hash=?, gonderim_ts=?, son_gecerlilik_ts=?, deneme=0, durum='bekliyor', "
+                "sms_sayisi=sms_sayisi+1, saglayici=?, saglayici_ref=?, mesaj=? WHERE id=?",
+                (tuz, sha256(tuz + kod), t, t + CFG.getint("sms", "kod_suresi_dakika") * 60, CFG.get("sms", "saglayici"),
+                 ref, maskeli, y["id"]))
+    denetime_yaz(con, pid, "YAKIN_YETKI_KODU_GONDERILDI", None, {"hasta_id": h["id"], "yakin_id": y["id"], "tekrar": True,
+                                                                  "hasta_telefon": h["telefon"], "saglayici_ref": ref})
+    con.commit()
+    r = {"yakin_id": y["id"], "telefon": telefon_goster(h["telefon"]), "mesaj": maskeli}
+    if test_modu():
+        r["test_kodu"] = kod
+    return r
+
+
+@route("POST", r"/api/yakin/(\d+)/onayla")
+def api_yakin_onayla(ctx, con, yid):
+    pid = ctx["personel"]["id"]
+    y = con.execute("SELECT * FROM yakin WHERE id=?", (int(yid),)).fetchone()
+    if not y or y["durum"] != "bekliyor" or time.time() > (y["son_gecerlilik_ts"] or 0):
+        raise ApiHata("Geçerli bir kod yok. Kodu tekrar gönderin.")
+    h = con.execute("SELECT * FROM hasta WHERE id=?", (y["hasta_id"],)).fetchone()
+    if h["telefon"] != y["hasta_telefon"]:
+        raise ApiHata("Hastanın telefonu bu arada değişmiş. Yakını yeniden ekleyin.")
+    kod = re.sub(r"\D", "", str(ctx["veri"].get("kod") or ""))
+    if not hmac.compare_digest(sha256(y["kod_tuz"] + kod), y["kod_hash"]):
+        deneme = y["deneme"] + 1
+        bitti = deneme >= CFG.getint("sms", "en_fazla_deneme")
+        con.execute("UPDATE yakin SET deneme=?, durum=? WHERE id=?", (deneme, "gecersiz" if bitti else "bekliyor", y["id"]))
+        denetime_yaz(con, pid, "HATALI_KOD", None, {"amac": "yakin_yetkisi", "yakin_id": y["id"], "deneme": deneme})
+        con.commit()
+        raise ApiHata("Kod hatalı." + (" Deneme hakkı bitti, kodu tekrar gönderin." if bitti else ""))
+    zaman = simdi()
+    con.execute("UPDATE yakin SET durum='aktif', onay_zamani=?, onaylayan_id=? WHERE id=?", (zaman, pid, y["id"]))
+    denetime_yaz(con, pid, "YAKIN_YETKILENDIRILDI", None, {
+        "hasta_id": h["id"], "yakin_id": y["id"], "ad": y["ad"], "yakinlik": y["yakinlik"], "telefon": y["telefon"],
+        "hasta_telefon": h["telefon"], "hasta_kodla_onayladi": True, "mesaj": y["mesaj"],
+        "saglayici": y["saglayici"], "saglayici_ref": y["saglayici_ref"], "onay_zamani": zaman})
+    con.commit()
+    return {"ok": True}
+
+
+@route("POST", r"/api/yakin/(\d+)/kaldir")
+def api_yakin_kaldir(ctx, con, yid):
+    """Yetkiyi kaldırmak hastanın aleyhine değildir: kod istemez. Bu yakına gitmiş, kullanılmamış kodlar geçersiz olur."""
+    pid = ctx["personel"]["id"]
+    y = con.execute("SELECT * FROM yakin WHERE id=?", (int(yid),)).fetchone()
+    if not y or y["durum"] not in ("aktif", "bekliyor"):
+        raise ApiHata("Bu yakının yetkisi zaten yok.")
+    sebep = (ctx["veri"].get("sebep") or "").strip() or None
+    yeni = "kaldirildi" if y["durum"] == "aktif" else "gecersiz"
+    con.execute("UPDATE yakin SET durum=?, kaldirma_zamani=?, kaldiran_id=?, kaldirma_sebep=? WHERE id=?",
+                (yeni, simdi(), pid, sebep, y["id"]))
+    con.execute("UPDATE otp SET durum='gecersiz' WHERE yakin_id=? AND durum='aktif'", (y["id"],))
+    con.execute("UPDATE odeme_talep SET durum='gecersiz' WHERE yakin_id=? AND durum='aktif'", (y["id"],))
+    denetime_yaz(con, pid, "YAKIN_YETKISI_KALDIRILDI", None, {"hasta_id": y["hasta_id"], "yakin_id": y["id"], "ad": y["ad"],
+                                                               "yakinlik": y["yakinlik"], "sebep": sebep})
+    con.commit()
+    return {"ok": True}
+
+
+@route("POST", "/api/sms_yakin_bilgi", yonetici=True)
+def api_sms_yakin_bilgi(ctx, con):
+    acik = bool(ctx["veri"].get("acik"))
+    _ayar_yaz("sms", "yakin_isleminde_hastaya_bilgi", "evet" if acik else "hayir")
+    denetime_yaz(con, ctx["personel"]["id"], "SMS_AYARLANDI", None, {"yakin_isleminde_hastaya_bilgi": acik})
+    con.commit()
+    return {"ok": True}
+
+
 @route("POST", r"/api/islem/(\d+)/teslim_sorgula")
 def api_teslim(ctx, con, iid):
     """SMS firmasından mesajın telefona ulaşıp ulaşmadığını sorar ve kayda geçirir."""
@@ -2230,7 +2502,7 @@ def yedek_farki(con, k):
         except sqlite3.DatabaseError:
             return {}
     degisen = {}
-    for tablo in ("hasta", "islem", "islem_kalem", "kismi_odeme", "kismi_iptal", "kalem_odeme", "kalem_odeme_iptal"):
+    for tablo in ("hasta", "islem", "islem_kalem", "kismi_odeme", "kismi_iptal", "kalem_odeme", "kalem_odeme_iptal", "yakin"):
         # eski sürümün yedeğinde sonradan eklenmiş (boş) sütunlar yok: ortak sütunlar karşılaştırılır
         ka, kb = kolonlar(con, tablo), kolonlar(k, tablo)
         ortak = [x for x in ka if x in kb] if kb else []
@@ -2260,6 +2532,7 @@ def bekleyen_kodlari_iptal(con):
     """Geri yüklemeden sonra eski dosyadan geri gelen, henüz kullanılmamış bütün kodlar geçersiz (yeniden kod istenir)."""
     for t in ("otp", "odeme_talep", "geri_alma_kod", "tel_degisim"):
         con.execute(f"UPDATE {t} SET durum='gecersiz' WHERE durum='aktif'")
+    con.execute("UPDATE yakin SET durum='gecersiz' WHERE durum='bekliyor'")
     try:
         os.remove(DEVIR_DOSYASI)
     except OSError:
@@ -2400,6 +2673,7 @@ def api_islem_ac(ctx, con):
         raise ApiHata("Önce hastayı seçin.")
     if not hasta["aktif"]:
         raise ApiHata("Bu hasta pasife alınmış. Hastalar ekranından tekrar aktif yapabilirsiniz.")
+    yakin = yakin_aktif(con, hasta["id"], v.get("yakin_id"))  # hasta yerine yetkili yakını geldiyse
     kalemler, seriler = [], set()
     for k in v.get("kalemler") or []:
         ad = (k.get("ilac_adi") or "").strip()
@@ -2440,7 +2714,7 @@ def api_islem_ac(ctx, con):
     con.commit()
     islem = con.execute("SELECT * FROM islem WHERE id=?", (iid,)).fetchone()
     try:
-        sonuc = kod_gonder(con, islem, pid)
+        sonuc = kod_gonder(con, islem, pid, yakin)
     except ApiHata as e:
         return {"islem_id": iid, "gonderildi": False, "hata": e.mesaj}
     sonuc["islem_id"] = iid
@@ -2461,7 +2735,12 @@ def api_kod_tekrar(ctx, con, iid):
         raise ApiHata(f"Bu işlem için en fazla {sinir} kod gönderilebilir. İşlemi iptal edip yeniden başlatın.")
     if son and time.time() - son < bekle:
         raise ApiHata(f"Yeni kod için {int(bekle - (time.time() - son)) + 1} saniye bekleyin.")
-    sonuc = kod_gonder(con, islem, ctx["personel"]["id"])
+    if "yakin_id" in ctx["veri"]:  # kod kime gitsin (ekranda değiştirildiyse)
+        yid = ctx["veri"].get("yakin_id")
+    else:  # yoksa son kod kime gittiyse ona
+        r = con.execute("SELECT yakin_id FROM otp WHERE islem_id=? ORDER BY id DESC LIMIT 1", (islem["id"],)).fetchone()
+        yid = r[0] if r else None
+    sonuc = kod_gonder(con, islem, ctx["personel"]["id"], yakin_aktif(con, islem["hasta_id"], yid))
     sonuc["islem_id"] = islem["id"]
     return sonuc
 
@@ -2494,17 +2773,32 @@ def api_onayla(ctx, con, iid):
         raise ApiHata(f"Kod hatalı. Kalan deneme: {en_fazla - deneme}")
     zaman = simdi()
     hasta = con.execute("SELECT * FROM hasta WHERE id=?", (islem["hasta_id"],)).fetchone()
+    yakin = None
+    if o["yakin_id"]:
+        y = con.execute("SELECT * FROM yakin WHERE id=?", (o["yakin_id"],)).fetchone()
+        if not y or y["durum"] != "aktif" or y["hasta_id"] != hasta["id"] or y["telefon"] != o["telefon"]:
+            raise ApiHata("Kodun gittiği yakının yetkisi bu arada kaldırılmış. Kodu hastaya ya da başka bir yetkili "
+                          "yakına yeniden gönderin.")
+        yakin = yakin_ozet(y)
     con.execute("UPDATE otp SET deneme=?, durum='kullanildi' WHERE id=?", (deneme, o["id"]))
     # onay anındaki hasta kimliği kayda sabitlenir: hasta bilgisi sonradan düzeltilse de belge bunu gösterir
     con.execute("UPDATE islem SET durum='onaylandi', onay_zamani=?, onaylayan_id=?, onay_ad=?, onay_tc=?, onay_telefon=?"
-                " WHERE id=?", (zaman, pid, hasta["ad_soyad"], hasta["tc_kimlik"], o["telefon"], islem["id"]))
+                " WHERE id=?", (zaman, pid, hasta["ad_soyad"], hasta["tc_kimlik"], hasta["telefon"] if yakin else o["telefon"],
+                                islem["id"]))
     h = denetime_yaz(con, pid, "HASTA_KOD_ILE_ONAYLADI", islem["id"], {
         "otp_id": o["id"], "telefon": o["telefon"], "sms_gonderim": o["gonderim"],
         "saglayici": o["saglayici"], "saglayici_ref": o["saglayici_ref"], "onay_zamani": zaman,
-        "ad_soyad": hasta["ad_soyad"], "tc_kimlik": hasta["tc_kimlik"]})
+        "ad_soyad": hasta["ad_soyad"], "tc_kimlik": hasta["tc_kimlik"],
+        **({"onaylayan": "yetkili_yakin", "yakin": yakin} if yakin else {})})
     con.commit()
-    return {"ok": True, "islem_id": islem["id"], "onay_zamani": zaman, "denetim_hash": h,
-            "sms_metni": o["mesaj"], "sms_telefon": telefon_goster(o["telefon"]), "sms_gonderim": o["gonderim"]}
+    r = {"ok": True, "islem_id": islem["id"], "onay_zamani": zaman, "denetim_hash": h,
+         "sms_metni": o["mesaj"], "sms_telefon": telefon_goster(o["telefon"]), "sms_gonderim": o["gonderim"], "yakin": yakin}
+    if yakin and yakin_hastaya_bilgi_acik():
+        kalemler = [dict(x) for x in con.execute("SELECT * FROM islem_kalem WHERE islem_id=?", (islem["id"],))]
+        r["bilgi_sms"] = bilgi_sms(con, pid, islem, f"{CFG.get('genel', 'eczane_adi')}: Yakininiz {yakin['ad']} ({yakin['yakinlik']}) "
+                                   f"sizin adiniza veresiye no {islem['id']} ile ilac aldi: {ilac_listesi_metni(kalemler)}. "
+                                   f"Bilginiz disindaysa lutfen eczaneyle gorusun.", {"amac": "yakin_islemi_bilgisi"})
+    return r
 
 
 @route("POST", r"/api/islem/(\d+)/iptal")
@@ -2715,7 +3009,7 @@ def _ilac_gruplari(kidler, adlar):
                      for iid, d in sorted(g.items()))
 
 
-def odeme_sms_metni(eczane, tamlar, kismiler, geri_ac, kod, iptaller=None, ilac=None, adlar=None):
+def odeme_sms_metni(eczane, tamlar, kismiler, geri_ac, kod, iptaller=None, ilac=None, adlar=None, kimin=None):
     """Hastaya giden onay SMS'i. Hasta neyi onayladığını tam görsün diye her kayıt numarası, ilaç ilaç ödemede her ilacın
     adı ve her tutar yazılır (uzun planda SMS birden fazla parça olarak gider)."""
     no = lambda l: ", ".join(str(i) for i in l)
@@ -2749,6 +3043,8 @@ def odeme_sms_metni(eczane, tamlar, kismiler, geri_ac, kod, iptaller=None, ilac=
             f"veresiye no {adlar[k][0]} {adlar[k][1]}: {tutar_bicim(v)}" for k, v in sorted(ikismi.items())))
     if len(tum_kismi) > 1:
         parca.append(f"kismi odemeler toplami: {toplam}")
+    if kimin:  # kod hastanın yetkili yakınına gidiyor
+        return f"{eczane}: {kimin} adina odeme icin {'; '.join(parca)}. {son}"
     return f"{eczane}: Odemeniz icin {'; '.join(parca)}. {son}"
 
 
@@ -2759,12 +3055,15 @@ def _odeme_kodu_gonder(con, talep_id, hasta, plan, pid):
     iptaller = {int(k): tuple(v) for k, v in plan.get("kismi_iptal", {}).items()}
     ilac = plan.get("ilac") or {}
     adlar = ilac_adlari(con, set(ilac.get("tam", [])) | set(ilac.get("geri_ac", [])) | {int(k) for k in ilac.get("kismi", {})})
-    mesaj = odeme_sms_metni(CFG.get("genel", "eczane_adi"), plan["tam"], kismiler, plan["geri_ac"], kod, iptaller, ilac, adlar)
+    yakin = plan.get("yakin")
+    hedef_tel = yakin["telefon"] if yakin else hasta["telefon"]
+    mesaj = odeme_sms_metni(CFG.get("genel", "eczane_adi"), plan["tam"], kismiler, plan["geri_ac"], kod, iptaller, ilac, adlar,
+                            hasta["ad_soyad"] if yakin else None)
     if len(mesaj) > 900:  # kısaltıp ayrıntı kaybetmek yerine: daha az kayıtla, iki seferde yapılsın
         raise ApiHata("Seçilen kayıtlar/ilaçlar tek onay SMS'ine sığmıyor. Hasta her şeyi görebilsin diye kısaltma yapılmaz; "
                       "bir kısmını seçip iki seferde düşün.")
-    sms_sinir(hasta["telefon"])
-    ok, ref, ham = sms_gonder(hasta["telefon"], mesaj)
+    sms_sinir(hedef_tel)
+    ok, ref, ham = sms_gonder(hedef_tel, mesaj)
     if not ok:
         denetime_yaz(con, pid, "SMS_GONDERILEMEDI", None, {"amac": "odeme_onayi", "hasta_id": hasta["id"], "yanit": ham[:300]})
         con.commit()
@@ -2785,6 +3084,10 @@ def api_odeme_talep(ctx, con):
     if (geri_ac or iptaller or ilac["geri_ac"]) and not ctx["personel"]["yonetici"]:
         raise ApiHata("Yapılmış bir ödemeyi geri almak için yönetici yetkisi gerekir.", 403)
     hasta = con.execute("SELECT * FROM hasta WHERE id=?", (hasta_id,)).fetchone()
+    yakin = yakin_aktif(con, hasta_id, v.get("yakin_id"))
+    if yakin and (geri_ac or iptaller or ilac["geri_ac"]):
+        raise ApiHata("Yapılmış bir ödemeyi geri almayı (borcu tekrar açmayı) sadece hastanın kendisi onaylayabilir. "
+                      "Kodu hastaya gönderin.")
     plan = {"tam": tamlar, "kismi": {str(i): k for i, k in kismiler.items()}, "geri_ac": geri_ac,
             "kismi_iptal": {str(k): list(v) for k, v in iptaller.items()},
             "geri_ac_zaman": {str(i): con.execute("SELECT odeme_zamani FROM islem WHERE id=?", (i,)).fetchone()[0]
@@ -2793,22 +3096,38 @@ def api_odeme_talep(ctx, con):
             "hesap_imza": hesap_imzasi(con, hasta_id)}
     if any(ilac[x] for x in ilac):
         plan["ilac"] = {**ilac, "kismi": {str(k): t for k, t in ilac["kismi"].items()}}
+    if yakin:
+        plan["yakin"] = {k: yakin[k] for k in ("id", "ad", "yakinlik", "telefon")}
     if (geri_ac or iptaller or ilac["geri_ac"]) and not plan["sebep"]:
         raise ApiHata("Düzeltme sebebini yazın.")
     con.execute("UPDATE odeme_talep SET durum='gecersiz' WHERE hasta_id=? AND durum='aktif'", (hasta_id,))
     kod, tuz, t, ref, maskeli = _odeme_kodu_gonder(con, None, hasta, plan, pid)
     tid = con.execute("INSERT INTO odeme_talep(hasta_id, personel_id, olusturma, plan, telefon, mesaj, kod_tuz, kod_hash,"
-                      " gonderim_ts, son_gecerlilik_ts, saglayici, saglayici_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                      (hasta_id, pid, simdi(), json.dumps(plan, ensure_ascii=False), hasta["telefon"], maskeli, tuz,
+                      " gonderim_ts, son_gecerlilik_ts, saglayici, saglayici_ref, yakin_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (hasta_id, pid, simdi(), json.dumps(plan, ensure_ascii=False),
+                       yakin["telefon"] if yakin else hasta["telefon"], maskeli, tuz,
                        sha256(tuz + kod), t, t + CFG.getint("sms", "kod_suresi_dakika") * 60,
-                       CFG.get("sms", "saglayici"), ref)).lastrowid
+                       CFG.get("sms", "saglayici"), ref, yakin["id"] if yakin else None)).lastrowid
     denetime_yaz(con, pid, "ODEME_ONAY_KODU_GONDERILDI", None,
                  {"talep": tid, "hasta_id": hasta_id, "plan": plan, "mesaj": maskeli, "saglayici_ref": ref})
     con.commit()
-    r = {"talep_id": tid, "telefon": telefon_goster(hasta["telefon"]), "mesaj": maskeli}
+    r = {"talep_id": tid, "telefon": telefon_goster(yakin["telefon"] if yakin else hasta["telefon"]), "mesaj": maskeli,
+         "yakin": yakin_ozet(yakin) if yakin else None}
     if test_modu():
         r["test_kodu"] = kod
     return r
+
+
+def _talep_yakini(con, d, plan):
+    """Talebin kodu yakına gittiyse o yakın hâlâ yetkili mi (yetki kaldırıldıysa kod kullanılamaz)."""
+    py = plan.get("yakin")
+    if not py and not d["yakin_id"]:
+        return None
+    y = con.execute("SELECT * FROM yakin WHERE id=?", (d["yakin_id"] or 0,)).fetchone()
+    if not py or not y or y["id"] != py.get("id") or y["durum"] != "aktif" or y["hasta_id"] != d["hasta_id"] \
+            or y["telefon"] != py.get("telefon"):
+        raise ApiHata("Kodun gittiği yakının yetkisi bu arada kaldırılmış. Ödeme ekranını kapatıp baştan başlayın.")
+    return y
 
 
 def _talep_yetki(ctx, plan):
@@ -2876,17 +3195,19 @@ def api_odeme_talep_tekrar(ctx, con, tid):
     hasta = con.execute("SELECT * FROM hasta WHERE id=?", (d["hasta_id"],)).fetchone()
     plan = json.loads(d["plan"])
     _plan_yeniden_dogrula(con, plan)  # kayıtlar bu arada değişmiş mi
+    yakin = _talep_yakini(con, d, plan)
     con.execute("UPDATE odeme_talep SET durum='gecersiz' WHERE hasta_id=? AND durum='aktif' AND id<>?", (d["hasta_id"], d["id"]))
     kod, tuz, t, ref, maskeli = _odeme_kodu_gonder(con, d["id"], hasta, plan, pid)
     con.execute("UPDATE odeme_talep SET kod_tuz=?, kod_hash=?, gonderim_ts=?, son_gecerlilik_ts=?, sms_sayisi=sms_sayisi+1,"
                 " deneme=0, durum='aktif', saglayici_ref=?, mesaj=?, telefon=? WHERE id=?",
                 (tuz, sha256(tuz + kod), t, t + CFG.getint("sms", "kod_suresi_dakika") * 60, ref, maskeli,
-                 hasta["telefon"], d["id"]))
+                 yakin["telefon"] if yakin else hasta["telefon"], d["id"]))
     denetime_yaz(con, pid, "ODEME_ONAY_KODU_GONDERILDI", None,
-                 {"talep": d["id"], "hasta_id": d["hasta_id"], "tekrar": True, "telefon": hasta["telefon"],
-                  "mesaj": maskeli, "saglayici_ref": ref})
+                 {"talep": d["id"], "hasta_id": d["hasta_id"], "tekrar": True,
+                  "telefon": yakin["telefon"] if yakin else hasta["telefon"], "mesaj": maskeli, "saglayici_ref": ref})
     con.commit()
-    r = {"talep_id": d["id"], "telefon": telefon_goster(hasta["telefon"]), "mesaj": maskeli}
+    r = {"talep_id": d["id"], "telefon": telefon_goster(yakin["telefon"] if yakin else hasta["telefon"]), "mesaj": maskeli,
+         "yakin": yakin_ozet(yakin) if yakin else None}
     if test_modu():
         r["test_kodu"] = kod
     return r
@@ -2910,13 +3231,15 @@ def api_odeme_talep_onayla(ctx, con, tid):
     plan = json.loads(d["plan"])
     kismiler = {int(i): k for i, k in plan["kismi"].items()}
     _plan_yeniden_dogrula(con, plan)  # kod beklerken kayıtlar değişmiş olabilir
+    yakin = _talep_yakini(con, d, plan)
     ilac = plan.get("ilac") or {}
     ikismi = {int(k): v for k, v in (ilac.get("kismi") or {}).items()}
     adlar = ilac_adlari(con, set(ilac.get("tam", [])) | set(ilac.get("geri_ac", [])) | set(ikismi))
     zaman = simdi()
     notu = plan.get("not")
     con.execute("UPDATE odeme_talep SET durum='kullanildi', onay_zamani=? WHERE id=?", (zaman, d["id"]))
-    ortak = {"talep": d["id"], "hasta_kodla_onayladi": True, "saglayici_ref": d["saglayici_ref"]}
+    ortak = {"talep": d["id"], "hasta_kodla_onayladi": True, "saglayici_ref": d["saglayici_ref"],
+             **({"onaylayan": "yetkili_yakin", "yakin": yakin_ozet(yakin)} if yakin else {})}
     iptaller = {int(k): v for k, v in plan.get("kismi_iptal", {}).items()}
     for k, v_ in sorted(iptaller.items()):
         iid, tutar = v_[0], v_[1]
@@ -2975,7 +3298,20 @@ def api_odeme_talep_onayla(ctx, con, tid):
         con.execute("UPDATE geri_alma_kod SET durum='gecersiz' WHERE islem_id=? AND durum='aktif'", (i,))
     con.commit()
     tum_kismi = list(kismiler.values()) + list(ikismi.values())
-    return {"ok": True, "tam": len(plan["tam"]), "kismi": len(kismiler), "geri_ac": len(plan["geri_ac"]),
+    bilgi = None
+    if yakin and yakin_hastaya_bilgi_acik():
+        ne = []
+        if plan["tam"] or ilac.get("kapanan"):
+            ne.append("veresiye no " + ", ".join(str(i) for i in sorted(plan["tam"] + ilac.get("kapanan", []))) + " kapandi")
+        if ilac.get("tam"):
+            ne.append(f"{len(ilac['tam'])} ilac odendi")
+        if tum_kismi:
+            ne.append(f"{tutar_bicim(sum(tum_kismi))} kismi odeme")
+        x = {"id": None, "hasta_id": d["hasta_id"]}
+        bilgi = bilgi_sms(con, pid, x, f"{CFG.get('genel', 'eczane_adi')}: Yakininiz {yakin['ad']} ({yakin['yakinlik']}) sizin "
+                          f"adiniza odeme yapti ve onayladi: {', '.join(ne)}. Bilginiz disindaysa lutfen eczaneyle gorusun.",
+                          {"amac": "yakin_islemi_bilgisi", "talep": d["id"]})
+    return {"ok": True, "bilgi_sms": bilgi, "yakin": yakin_ozet(yakin) if yakin else None, "tam": len(plan["tam"]), "kismi": len(kismiler), "geri_ac": len(plan["geri_ac"]),
             "kismi_iptal": len(iptaller), "ilac_tam": len(ilac.get("tam", [])), "ilac_kismi": len(ikismi),
             "ilac_geri_ac": len(ilac.get("geri_ac", [])), "kapanan": len(ilac.get("kapanan", [])),
             "acilan": len(ilac.get("acilan", [])),
@@ -3242,7 +3578,8 @@ def api_eposta_gonder(ctx, con):
 def api_sms_ayar(ctx, con):
     k = CFG["netgsm"] if CFG.has_section("netgsm") else {}
     return {"saglayici": CFG.get("sms", "saglayici"), "kullanici_kodu": (k.get("kullanici_kodu") or "").strip(),
-            "baslik": (k.get("baslik") or "").strip(), "sifre_var": bool((k.get("sifre") or "").strip()), "deneme": DENEME}
+            "baslik": (k.get("baslik") or "").strip(), "sifre_var": bool((k.get("sifre") or "").strip()), "deneme": DENEME,
+            "yakin_bilgi": yakin_hastaya_bilgi_acik()}
 
 
 @route("POST", "/api/sms_ayar", yonetici=True)
@@ -3391,6 +3728,8 @@ OLAY_ADI = {
     "ODEME_ONAY_KODU_GONDERILDI": "Ödeme için hastaya onay kodu gönderildi",
     "ODEME_HASTA_ONAYLADI": "Hasta ödemeyi kodla onayladı",
     "KISMI_ODEME_GERI_ALINDI": "Kısmi ödeme geri alındı (hasta kodla onayladı)",
+    "YAKIN_YETKI_KODU_GONDERILDI": "Yakın yetkisi için hastaya kod gönderildi",
+    "YAKIN_YETKILENDIRILDI": "Hasta, yakınına kodla yetki verdi", "YAKIN_YETKISI_KALDIRILDI": "Yakının yetkisi kaldırıldı",
     "ILAC_ODENDI": "İlaç ödendi (hasta kodla onayladı)", "ILAC_ODEMESI_GERI_ALINDI": "İlaç ödemesi geri alındı (hasta kodla onayladı)",
     "YEDEKTEN_GERI_YUKLENDI": "Kayıtlar yedekten geri yüklendi", "EK_YEDEK_KLASORU": "İkinci yedek klasörü ayarlandı",
     "DENEME_KAYDI": "DENEME KAYDI (gerçek değil)", "DENEME_ORTAMI_KURULDU": "Deneme ortamı kuruldu",
@@ -3426,7 +3765,7 @@ def odeme_onaylari(con, iid):
         if ithal:
             pass  # onay kodunun kaydı aktarılan dosyada; zincirdeki olay burada gösterilir
         elif v.get("talep"):
-            t = con.execute("SELECT telefon, mesaj, saglayici, saglayici_ref, onay_zamani FROM odeme_talep WHERE id=? "
+            t = con.execute("SELECT telefon, mesaj, saglayici, saglayici_ref, onay_zamani, yakin_id FROM odeme_talep WHERE id=? "
                             "AND durum='kullanildi'", (v["talep"],)).fetchone()
         elif v.get("hasta_kodla_onayladi"):
             t = con.execute("SELECT telefon, mesaj, saglayici, saglayici_ref, NULL AS onay_zamani FROM geri_alma_kod "
@@ -3435,7 +3774,9 @@ def odeme_onaylari(con, iid):
         if not ilac and v.get("kalem_id") and not ithal:
             x = con.execute("SELECT ilac_adi FROM islem_kalem WHERE id=?", (v["kalem_id"],)).fetchone()
             ilac = x[0] if x else None
+        yk = v.get("yakin") if isinstance(v.get("yakin"), dict) else None
         sonuc.append({"zaman": r["zaman"], "olay": r["olay"], "tutar": v.get("tutar"), "talep": v.get("talep"), "ilac": ilac,
+                      "yakin": yk,
                       "telefon": t["telefon"] if t else None, "mesaj": t["mesaj"] if t else None,
                       "saglayici": t["saglayici"] if t else None, "saglayici_ref": t["saglayici_ref"] if t else v.get("saglayici_ref"),
                       "kodla": bool(t) or (ithal and bool(v.get("hasta_kodla_onayladi"))), "ithal": ithal,
@@ -3511,7 +3852,14 @@ def belge_html(con, iid, yonetici=True):
                         + (f" &middot; <b>{esc(k['tutar'])}</b>" if k["tutar"] else "") + f" &middot; {esc(k['personel_adi'] or '-')}" + (f" &middot; Not: {esc(k['notu'])}" if k["notu"] else "")
                         + (f" <b class='no'>&middot; GERİ ALINDI {tarih_g(k['iptal_zamani'])} (hasta kodla onayladı) &middot; Sebep: {esc(k['iptal_sebep'] or '-')}</b>" if k["iptal_zamani"] else "")
                         for k in d["kismi_odemeler"]) or "Yok"
-    if d["durum"] == "onaylandi" and d["kanit"] == "sms":
+    yk = d.get("onay_yakin")
+    yakin_satiri = (f"<tr><td>Kodu onaylayan</td><td>Hastanın yetkili yakını: <b>{esc(yk['ad'])}</b> ({esc(yk['yakinlik'])}) "
+                    f"&middot; {telefon_goster(yk['telefon'])}<br><span style='font-size:12px'>Bu yetkiyi hasta, kendi telefonuna "
+                    f"gelen kodla {tarih_g(yk['onay_zamani'])} tarihinde verdi"
+                    f"{' (yetki sonradan kaldırıldı)' if yk['durum'] == 'kaldirildi' else ''}.</span></td></tr>") if yk else ""
+    if d["durum"] == "onaylandi" and d["kanit"] == "sms" and yk:
+        durum = f"<b class='ok'>HASTANIN YETKİLİ YAKINI TARAFINDAN SMS KODUYLA ONAYLANDI</b> &middot; {tarih_g(d['onay_zamani'])}"
+    elif d["durum"] == "onaylandi" and d["kanit"] == "sms":
         durum = f"<b class='ok'>HASTA TARAFINDAN SMS KODUYLA ONAYLANDI</b> &middot; {tarih_g(d['onay_zamani'])}"
     elif d["durum"] == "onaylandi" and d["kanit"] == "test":
         durum = f"<b class='no'>TEST MODUNDA ONAYLANDI (SMS gerçekten gitmedi, ispat değeri yok)</b> &middot; {tarih_g(d['onay_zamani'])}"
@@ -3530,7 +3878,7 @@ def belge_html(con, iid, yonetici=True):
     odeme_tablo = ("<h2>Ödeme hareketleri ve hastanın onayı</h2><table><tr><th>Zaman</th><th>Hareket</th><th>Hasta onayı</th>"
                    "<th>Telefon</th><th>Sağlayıcı mesaj no</th></tr>" + "".join(
         f"<tr><td>{tarih_g(o['zaman'])}</td><td>{esc(OLAY_K.get(o['olay'], o['olay']))}{(' &middot; ' + esc(o['ilac'])) if o['ilac'] else ''}{(' &middot; ' + esc(o['tutar'])) if o['tutar'] else ''}</td>"
-        f"<td>{('SMS koduyla onayladı' + (' (kaydı aktarılan dosyada)' if o['ithal'] else '')) if o['kodla'] else 'Kod kaydı yok (eski sürümde yapılmış)'}</td>"
+        f"<td>{(('Hastanın yetkili yakını ' + esc(o['yakin']['ad']) + ' (' + esc(o['yakin']['yakinlik']) + ') SMS koduyla onayladı') if o['yakin'] else 'SMS koduyla onayladı') + (' (kaydı aktarılan dosyada)' if o['ithal'] else '') if o['kodla'] else 'Kod kaydı yok (eski sürümde yapılmış)'}</td>"
         f"<td>{telefon_goster(o['telefon']) if o['telefon'] else '-'}</td><td>{esc(o['saglayici_ref'] or '-')}</td></tr>"
         + (f"<tr><td colspan='5' style='font-size:12px'>Hastanın onayladığı SMS: {esc(o['mesaj'])}</td></tr>" if o["mesaj"] and o["ilk"] else "")
         for o in oo) + "</table>") if oo else ""
@@ -3591,7 +3939,7 @@ th{{background:#eee}} .h{{font-family:Consolas,monospace;font-size:10px;word-bre
 <tr><td>Hasta ({etiket})</td><td>{esc(ad_onay)}</td></tr>
 <tr><td>Cep telefonu ({etiket})</td><td>{telefon_goster(tel_onay)}</td></tr>
 {f"<tr><td>T.C. kimlik no ({etiket})</td><td>{esc(tc_onay)}</td></tr>" if tc_onay else ""}
-{simdiki}
+{simdiki}{yakin_satiri}
 <tr><td>Kimliği görüldü mü</td><td>{'Evet' if kim_onay else 'Belirtilmemiş'}</td></tr>
 <tr><td>Kaydı açan personel</td><td>{esc(d['personel_adi'])} &middot; {tarih_g(d['olusturma'])}</td></tr>
 <tr><td>Kodu sisteme giren personel</td><td>{esc(d['onaylayan_adi'] or '-')}</td></tr>
