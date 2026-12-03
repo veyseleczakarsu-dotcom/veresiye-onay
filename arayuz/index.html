@@ -700,17 +700,17 @@ function odemeModalHazirla(baslik) {
 async function odemeTalepGonder(govde) {
   try {
     $('odKaydet').disabled = true;
-    const r = await api('/api/odeme_talep', {...govde, yakin_id: kimDeger('odKim')});
+    const r = await api('/api/odeme_talep', {...govde, yakin_id: kimDeger('odKim'), gelen: kimGelen('odKim')});
     ['odKismiSecenek','odTamSecenek','odTutarAlan','odTopluListe','odSebepAlan','odNotAlan','odKaydet','odKimAlan'].forEach(gizle);
     goster('odKodAlan'); $('odKod').focus();
-    const goster_ = r => $('odMesaj').innerHTML = `<div class="mesaj m-bilgi"><b>Onay kodu ${r.yakin ? `hastanın yakını ${esc(r.yakin.ad)} (${esc(r.yakin.yakinlik)}) telefonuna` : 'hastanın telefonuna'} (${esc(r.telefon)}) gönderildi.</b> ${r.yakin ? 'Yakından' : 'Hastadan'} kodu isteyin ve yukarıya yazın. Kod girilmeden hiçbir şey kaydedilmez.<br><br>Giden SMS: <i>${esc(r.mesaj)}</i>${r.test_kodu ? `<br><br>TEST · Kod: <b>${r.test_kodu}</b>` : ''}</div>`;
+    const goster_ = r => $('odMesaj').innerHTML = `<div class="mesaj m-bilgi"><b>Onay kodu ${r.gelen ? `hasta yerine gelen ${esc(r.gelen.ad)} telefonuna` : r.yakin ? `hastanın yakını ${esc(r.yakin.ad)} (${esc(r.yakin.yakinlik)}) telefonuna` : 'hastanın telefonuna'} (${esc(r.telefon)}) gönderildi.</b> ${r.gelen ? '<b style="color:#b42318">Hasta onayı yok.</b> Gelen kişiden' : r.yakin ? 'Yakından' : 'Hastadan'} kodu isteyin ve yukarıya yazın. Kod girilmeden hiçbir şey kaydedilmez.<br><br>Giden SMS: <i>${esc(r.mesaj)}</i>${r.test_kodu ? `<br><br>TEST · Kod: <b>${r.test_kodu}</b>` : ''}</div>`;
     goster_(r);
     $('odTekrar').onclick = async () => { try { goster_(await api(`/api/odeme_talep/${r.talep_id}/tekrar`, {})); $('odKod').value=''; $('odKod').focus(); } catch (e) { mesaj('odMesaj', 'hata', e.message); } };
     $('odOnayla').onclick = async () => {
       try {
         const s = await api(`/api/odeme_talep/${r.talep_id}/onayla`, {kod: $('odKod').value});
         gizle('odKodAlan'); $('odKapat').textContent = 'Kapat';
-        $('odMesaj').innerHTML = `<div class="mesaj m-ok"><b>${s.yakin ? `Hastanın yakını ${esc(s.yakin.ad)} onayladı` : 'Hasta onayladı'}, kaydedildi.</b> `
+        $('odMesaj').innerHTML = `<div class="mesaj m-ok"><b>${s.gelen ? `Hasta yerine gelen ${esc(s.gelen.ad)} onayladı (hasta onayı yok)` : s.yakin ? `Hastanın yakını ${esc(s.yakin.ad)} onayladı` : 'Hasta onayladı'}, kaydedildi.</b> `
           + (s.bilgi_sms ? (s.bilgi_sms.gonderildi ? 'Hastaya bilgi SMS\'i gönderildi. ' : 'Hastaya bilgi SMS\'i gönderilemedi. ') : '')
           + (s.kismi_iptal ? `${s.kismi_iptal} kısmi ödeme geri alındı. ` : '')
           + (s.geri_ac ? `${s.geri_ac} kayıt tekrar açık borç yapıldı. ` : '')
@@ -885,10 +885,28 @@ async function kimSecimi(h, secId, alanId) {
   let l = [];
   try { l = (await api(`/api/hasta/${h.id}/yakinlar`)).filter(y => y.durum === 'aktif'); } catch (e) {}
   sec.innerHTML = `<option value="">Hastanın kendisi (${esc(h.telefon_g || '')})</option>`
-    + l.map(y => `<option value="${y.id}">Yakını: ${esc(y.ad)} · ${esc(y.yakinlik)} (${esc(y.telefon_g)})</option>`).join('');
-  if (l.length) goster(alanId);
+    + l.map(y => `<option value="${y.id}">Yakını: ${esc(y.ad)} · ${esc(y.yakinlik)} (${esc(y.telefon_g)})</option>`).join('')
+    + `<option value="baska">Başka biri (hastaya ulaşılamıyor, kod gelen kişiye gider)</option>`;
+  let ek = $(secId + '_baska');
+  if (!ek) {
+    ek = document.createElement('span'); ek.id = secId + '_baska'; ek.className = 'gizli';
+    ek.innerHTML = `<span style="display:block;margin-top:6px;padding:8px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px">
+      <b style="color:#b42318">Hastanın onayı olmadan yapılır.</b> Kod gelen kişinin telefonuna gider. Kayıtta "hasta onayı yok" diye işaretlenir ve hastaya bilgi SMS'i gider.
+      <span class="satir" style="margin-top:6px"><input class="gAd" placeholder="Gelen kişinin adı soyadı" style="min-width:200px">
+      <input class="gTel" placeholder="Gelen kişinin cep telefonu" inputmode="tel" style="width:190px">
+      <input class="gTc" placeholder="T.C. kimlik no (isteğe bağlı)" inputmode="numeric" maxlength="11" style="width:200px"></span></span>`;
+    $(alanId).appendChild(ek);
+    sec.addEventListener('change', () => ek.classList.toggle('gizli', sec.value !== 'baska'));
+  }
+  ek.classList.add('gizli'); ek.querySelectorAll('input').forEach(x => x.value = '');
+  goster(alanId);
 }
-const kimDeger = id => { const v = $(id) && !$(id).closest('.gizli') ? $(id).value : ''; return v ? +v : null; };
+const kimDeger = id => { const v = $(id) && !$(id).closest('.gizli') ? $(id).value : ''; return v && v !== 'baska' ? +v : null; };
+const kimGelen = id => {
+  if (!$(id) || $(id).closest('.gizli') || $(id).value !== 'baska') return null;
+  const e = $(id + '_baska');
+  return {ad: e.querySelector('.gAd').value, telefon: e.querySelector('.gTel').value, tc: e.querySelector('.gTc').value};
+};
 function telFormu() { if (ISLEM_ID) return; goster('telForm'); $('yeniTel').focus(); }
 async function telKodGonder() {
   try { const r = await api(`/api/hasta/${HASTA.id}/telefon`, {telefon: $('yeniTel').value}); goster('telKodAlan');
@@ -952,7 +970,8 @@ function kalemCiz() {
 
 // ---------- onay
 function smsBilgiGoster(r) {
-  let h = r.yakin ? `Kod hastanın yakını <b>${esc(r.yakin.ad)}</b> (${esc(r.yakin.yakinlik)}) için <b>${esc(r.telefon)}</b> numarasına gönderildi. Kod ${r.sure_dakika} dakika geçerli. Yakından kodu isteyin.`
+  let h = r.gelen ? `<b style="color:#b42318">Hasta onayı yok.</b> Kod hasta yerine gelen <b>${esc(r.gelen.ad)}</b> için <b>${esc(r.telefon)}</b> numarasına gönderildi. Kod ${r.sure_dakika} dakika geçerli. Gelen kişiden kodu isteyin.`
+    : r.yakin ? `Kod hastanın yakını <b>${esc(r.yakin.ad)}</b> (${esc(r.yakin.yakinlik)}) için <b>${esc(r.telefon)}</b> numarasına gönderildi. Kod ${r.sure_dakika} dakika geçerli. Yakından kodu isteyin.`
     : `Kod <b>${esc(r.telefon)}</b> numarasına gönderildi. Kod ${r.sure_dakika} dakika geçerli. Hastadan kodu isteyin.`;
   if (r.test_kodu) h += `<br><br>TEST MODU · Gönderilen kod: <span class="testkod">${r.test_kodu}</span>`;
   $('smsBilgi').innerHTML = h;
@@ -963,7 +982,7 @@ async function islemAc() {
   if (!KALEMLER.length) return mesaj('onayMesaj','hata','En az bir ilaç okutun.');
   $('smsBtn').disabled = true;
   try {
-    const r = await api('/api/islem', {hasta_id: HASTA.id, kalemler: KALEMLER, notlar: $('notlar').value, yakin_id: kimDeger('kimGeldi')});
+    const r = await api('/api/islem', {hasta_id: HASTA.id, kalemler: KALEMLER, notlar: $('notlar').value, yakin_id: kimDeger('kimGeldi'), gelen: kimGelen('kimGeldi')});
     ISLEM_ID = r.islem_id; kalemCiz(); $('notlar').disabled = true;
     gizle('onayBaslat'); goster('onayKod');
     if (r.gonderildi) { smsBilgiGoster(r); }
@@ -982,8 +1001,8 @@ async function kodOnayla() {
   try {
     const r = await api(`/api/islem/${ISLEM_ID}/onayla`, {kod});
     const id = ISLEM_ID; yeniIslem();
-    $('onayMesaj').innerHTML = `<div class="mesaj m-ok"><b>Onaylandı.</b> İşlem no ${id}, ${tarih(r.onay_zamani)}.${r.yakin ? ` Kodu hastanın yakını ${esc(r.yakin.ad)} (${esc(r.yakin.yakinlik)}) onayladı.` : ''}${r.bilgi_sms ? (r.bilgi_sms.gonderildi ? ' Hastaya bilgi SMS\'i gönderildi.' : ' Hastaya bilgi SMS\'i gönderilemedi.') : ''} <a href="/belge/${id}">İşlem belgesini aç / yazdır</a></div>
-      <div class="mesaj m-bilgi"><b>${r.yakin ? 'Yakına' : 'Hastaya'} giden SMS</b> (${esc(r.sms_telefon)}, ${tarih(r.sms_gonderim)}):
+    $('onayMesaj').innerHTML = `<div class="mesaj m-ok"><b>Onaylandı.</b> İşlem no ${id}, ${tarih(r.onay_zamani)}.${r.yakin ? ` Kodu hastanın yakını ${esc(r.yakin.ad)} (${esc(r.yakin.yakinlik)}) onayladı.` : ''}${r.gelen ? ` <b>Hasta onayı yok:</b> kodu hasta yerine gelen ${esc(r.gelen.ad)} onayladı.` : ''}${r.bilgi_sms ? (r.bilgi_sms.gonderildi ? ' Hastaya bilgi SMS\'i gönderildi.' : ' Hastaya bilgi SMS\'i gönderilemedi.') : ''} <a href="/belge/${id}">İşlem belgesini aç / yazdır</a></div>
+      <div class="mesaj m-bilgi"><b>${r.yakin || r.gelen ? 'Gelen kişiye' : 'Hastaya'} giden SMS</b> (${esc(r.sms_telefon)}, ${tarih(r.sms_gonderim)}):
       <div style="margin-top:6px;padding:10px;background:#fff;border:1px solid var(--cizgi);border-radius:6px;white-space:pre-wrap;color:var(--yazi)">${esc(r.sms_metni)}</div>
       <div class="soluk" style="margin-top:4px">Kod güvenlik için yıldızla gösterilir.</div></div>`;
   } catch (e) { mesaj('onayMesaj','hata',e.message); $('kod').select(); }
@@ -1009,7 +1028,8 @@ function durumEtiket(i) {
   if (i.durum === 'bekliyor') return '<span class="etiket e-bekliyor">Onay bekliyor</span>';
   const kanit = i.kanit === 'test' ? ' <span class="etiket e-iptal" title="SMS gerçekten gitmedi">TEST · ispat yok</span>'
     : (i.kanit === 'yok' ? ' <span class="etiket e-iptal" title="Başka dosyadan aktarıldı, kullanılmış SMS kodu yok">SMS kanıtı yok</span>' : '');
-  return durumEtiket_(i) + kanit;
+  const gelen = i.teslim_alan ? ` <span class="etiket" style="background:#fee4e2;color:#912018" title="Kodu hasta değil, hasta yerine gelen kişi onayladı">Hasta onayı yok · ${esc(i.teslim_alan.ad)}</span>` : '';
+  return durumEtiket_(i) + kanit + gelen;
 }
 function ilacListe(x) {
   return x.kalemler.map(k => esc(k.ilac_adi) + (k.adet>1?` ×${k.adet}`:'')
@@ -1085,6 +1105,7 @@ async function detay(id) {
       <button class="b" onclick="modalKapat()">Kapat</button></div>
     <p><b>${esc(d.ad_soyad)}</b> · ${esc(d.telefon_g)}</p>
     <p>${durumEtiket(d)}</p>
+    ${d.teslim_alan ? `<p class="mesaj m-hata" style="margin:4px 0"><b>Hasta onayı yok.</b> Kodu hasta yerine gelen <b>${esc(d.teslim_alan.ad)}</b> (${esc(d.teslim_alan.telefon_g)}${d.teslim_alan.tc ? ', T.C. ' + esc(d.teslim_alan.tc) : ''}) onayladı. Hastaya bilgi SMS'i gönderildi.</p>` : ''}
     ${d.onay_yakin ? `<p class="mesaj m-bilgi" style="margin:4px 0">Kodu hastanın yetkili yakını <b>${esc(d.onay_yakin.ad)}</b> (${esc(d.onay_yakin.yakinlik)}, ${esc(d.onay_yakin.telefon_g)}) onayladı.</p>` : ''}
     <p class="soluk">Açan: ${esc(d.personel_adi)} (${tarih(d.olusturma)})${d.onaylayan_adi ? ` · Kodu giren: ${esc(d.onaylayan_adi)}`:''}${d.notlar ? ` · Not: ${esc(d.notlar)}`:''}${d.odeme_notu ? ` · Ödeme notu: ${esc(d.odeme_notu)}`:''}</p>
     <table><tr><th>İlaç</th><th>Barkod</th><th>Adet</th>${d.durum==='onaylandi' ? '<th>Ödeme</th>' : ''}</tr>${d.kalemler.map(k => `<tr><td>${esc(k.ilac_adi)}${karekodBilgi({seri: k.seri_no, skt: k.skt, parti: k.parti_no})}</td><td>${esc(k.barkod||'-')}</td><td>${esc(k.adet)}</td>${d.durum==='onaylandi' ? `<td>${k.odeme_zamani ? `<span class="etiket e-odendi">Ödendi</span><div class="soluk">${tarih(k.odeme_zamani)}${k.odeme_personel ? ' · ' + esc(k.odeme_personel) : ''}</div>` : (d.odeme_zamani ? '<span class="etiket e-odendi">Ödendi</span><div class="soluk">kayıtla birlikte</div>' : '<span class="etiket e-acik">Ödenmedi</span>')}${(k.kismi || []).map(z => `<div class="soluk">Kısmi: ${esc(z.tutar)} (${tarih(z.zaman)})</div>`).join('')}</td>` : ''}</tr>`).join('')}</table>
