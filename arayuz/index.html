@@ -386,7 +386,7 @@ function sayfa(ad) {
   if (ad === 'yeni') { if (!HASTA) $('hAra').focus(); else odakBarkod(); }
   if (ad === 'kayitlar') kayitlariGetir();
   if (ad === 'hastalar') hastalariGetir();
-  if (ad === 'yonetim') { personelGetir(); gunDurum(); yedekDurum(); epostaDurum(); $('smsMod').textContent = DURUM.sms_saglayici; smsAyarDurum(); $('sifirlaKart').classList.toggle('gizli', !!DURUM.deneme); }
+  if (ad === 'yonetim') { personelGetir(); gunDurum(); yedekDurum(); epostaDurum(); $('smsMod').textContent = DURUM.sms_saglayici; smsAyarDurum(); $('sifirlaKart').classList.toggle('gizli', !!DURUM.deneme); if (!DURUM.deneme) sifirlaKontrol(); }
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => sayfa(b.dataset.sayfa));
 
@@ -459,6 +459,11 @@ async function epostaKaydet() {
     else await epostaDurum();
     $('eDurum').innerHTML = r.kapali ? 'Günlük özet kapatıldı.' : `<span style="color:var(--ok,#065f2c)"><b>Özet ${esc(r.alici)} adresine gönderildi.</b> Gelen kutunuza bakın (birkaç dakika sürebilir, gelmezse Spam klasörüne bakın).</span>`;
   } catch (e) { $('eDurum').innerHTML = `<span style="color:var(--hata)">${esc(e.message)}</span>`; }
+}
+async function sifirlaKontrol() {
+  // gerçek SMS ile onaylanmış kayıt varsa temizleme düğmesi hiç gösterilmez (sunucu da reddeder)
+  try { const s = await api('/api/kayitlari_sifirla', {onizle: true}); $('sifirlaKart').classList.toggle('gizli', !!s.gercek_iz); }
+  catch (e) { $('sifirlaKart').classList.add('gizli'); }
 }
 async function kayitlariSifirla() {
   let s;
@@ -821,6 +826,7 @@ async function eskiBirlestir(yol, alan) {
     alert(`Eklendi: ${r.islem} veresiye işlemi, ${r.yeni_hasta} yeni hasta, ${r.kismi_odeme} kısmi ödeme.`
       + (r.atlanan_onceden_eklenmis ? ` Daha önce eklenmiş ${r.atlanan_onceden_eklenmis} işlem atlandı.` : '')
       + (r.sms_kaniti_olmayan ? ` DİKKAT: ${r.sms_kaniti_olmayan} onaylı kaydın gerçek SMS onayı yok (test modunda yapılmış ya da kodsuz); bunlar listede işaretli görünür.` : '')
+      + (r.cakisma_yerel_korundu && r.cakisma_yerel_korundu.length ? ` DİKKAT: Kaynak dosyadaki ${r.cakisma_yerel_korundu.join(', ')} numaralı eski kayıtlarda ödeme hareketi var, ama bu kayıtlarda burada da ödeme yapılmış. Buradaki ödemeler korundu, kaynaktaki ödemeler EKLENMEDİ; bu kayıtları elle kontrol edin.` : '')
       + (r.isim_farkli_eslesen && r.isim_farkli_eslesen.length ? ` Aynı telefonla farklı adla eşleşen hastalar: ${r.isim_farkli_eslesen.join('; ')}` : '')
       + ' Aktarılan personel giriş yapamaz; gerekirse Yönetim > Personel bölümünden şifre verip aktif yapın.');
     eskiAra(alan);
@@ -1097,6 +1103,10 @@ async function gaOnayla(id) {
   try { await api(`/api/islem/${id}/odeme_geri_al_onayla`, {kod: $('gaKod').value}); kayitlariGetir(); detay(id); }
   catch (e) { mesaj('gaMesaj', 'hata', e.message); }
 }
+async function bilgiTekrar(id) {
+  try { await api(`/api/islem/${id}/bilgi_tekrar`, {}); detay(id); }
+  catch (e) { $('btMesaj').innerHTML = ' ' + esc(e.message); }
+}
 async function detay(id) {
   const d = await api('/api/islem/' + id);
   $('modalIc').innerHTML = (DETAY_GERI ? `<p style="margin:0 0 8px"><button class="b" onclick="DETAY_GERI=null;hastaKayitlari()">&larr; Hastanın kayıtlarına dön</button></p>` : '')
@@ -1105,12 +1115,12 @@ async function detay(id) {
       <button class="b" onclick="modalKapat()">Kapat</button></div>
     <p><b>${esc(d.ad_soyad)}</b> · ${esc(d.telefon_g)}</p>
     <p>${durumEtiket(d)}</p>
-    ${d.teslim_alan ? `<p class="mesaj m-hata" style="margin:4px 0"><b>Hasta onayı yok.</b> Kodu hasta yerine gelen <b>${esc(d.teslim_alan.ad)}</b> (${esc(d.teslim_alan.telefon_g)}${d.teslim_alan.tc ? ', T.C. ' + esc(d.teslim_alan.tc) : ''}) onayladı. Hastaya bilgi SMS'i gönderildi.</p>` : ''}
+    ${d.teslim_alan ? `<p class="mesaj m-hata" style="margin:4px 0"><b>Hasta onayı yok.</b> Kodu hasta yerine gelen <b>${esc(d.teslim_alan.ad)}</b> (${esc(d.teslim_alan.telefon_g)}${d.teslim_alan.tc ? ', T.C. ' + esc(d.teslim_alan.tc) : ''}) onayladı. ${d.gelen_bilgi && d.gelen_bilgi.gonderildi ? `Hastaya bilgi SMS'i gönderildi (${tarih(d.gelen_bilgi.zaman)}).` : `<b>Hastaya bilgi SMS'i HENÜZ GİTMEDİ.</b> Program 15 dakikada bir kendisi yeniden dener. <button class="b" onclick="bilgiTekrar(${d.id})">Şimdi yeniden gönder</button><span id="btMesaj"></span>`}</p>` : ''}
     ${d.onay_yakin ? `<p class="mesaj m-bilgi" style="margin:4px 0">Kodu hastanın yetkili yakını <b>${esc(d.onay_yakin.ad)}</b> (${esc(d.onay_yakin.yakinlik)}, ${esc(d.onay_yakin.telefon_g)}) onayladı.</p>` : ''}
     <p class="soluk">Açan: ${esc(d.personel_adi)} (${tarih(d.olusturma)})${d.onaylayan_adi ? ` · Kodu giren: ${esc(d.onaylayan_adi)}`:''}${d.notlar ? ` · Not: ${esc(d.notlar)}`:''}${d.odeme_notu ? ` · Ödeme notu: ${esc(d.odeme_notu)}`:''}</p>
     <table><tr><th>İlaç</th><th>Barkod</th><th>Adet</th>${d.durum==='onaylandi' ? '<th>Ödeme</th>' : ''}</tr>${d.kalemler.map(k => `<tr><td>${esc(k.ilac_adi)}${karekodBilgi({seri: k.seri_no, skt: k.skt, parti: k.parti_no})}</td><td>${esc(k.barkod||'-')}</td><td>${esc(k.adet)}</td>${d.durum==='onaylandi' ? `<td>${k.odeme_zamani ? `<span class="etiket e-odendi">Ödendi</span><div class="soluk">${tarih(k.odeme_zamani)}${k.odeme_personel ? ' · ' + esc(k.odeme_personel) : ''}</div>` : (d.odeme_zamani ? '<span class="etiket e-odendi">Ödendi</span><div class="soluk">kayıtla birlikte</div>' : '<span class="etiket e-acik">Ödenmedi</span>')}${(k.kismi || []).map(z => `<div class="soluk">Kısmi: ${esc(z.tutar)} (${tarih(z.zaman)})</div>`).join('')}</td>` : ''}</tr>`).join('')}</table>
     <h2 style="margin-top:16px">Geçmiş</h2>
-    <table>${d.denetim.map(r => `<tr><td style="white-space:nowrap">${tarih(r.zaman)}</td><td>${esc(OLAY[r.olay]||r.olay)}${r.ithal ? ' <span class="soluk">(eski dosyadan)</span>' : ''}</td><td>${esc(r.personel_adi||'-')}</td></tr>`).join('')}</table>
+    <table>${d.denetim.map(r => `<tr><td style="white-space:nowrap">${tarih(r.zaman)}</td><td>${esc(r.olay === 'HASTA_KOD_ILE_ONAYLADI' && d.teslim_alan ? 'Kod onaylandı (hasta değil, hasta yerine gelen kişi)' : r.olay === 'HASTA_KOD_ILE_ONAYLADI' && d.onay_yakin ? 'Kod onaylandı (hastanın yetkili yakını)' : OLAY[r.olay]||r.olay)}${r.ithal ? ' <span class="soluk">(eski dosyadan)</span>' : ''}</td><td>${esc(r.personel_adi||'-')}</td></tr>`).join('')}</table>
     ${d.durum==='bekliyor' ? `<div class="mesaj m-bilgi" style="margin-top:12px"><b>Bu işlem hastanın onayını bekliyor.</b> Hastanın telefonuna gelen kodu girin ya da yeni kod gönderin.
       <div class="satir" style="margin-top:8px"><input id="dKod" class="kod" maxlength="6" inputmode="numeric" placeholder="______">
       <button class="b birincil" onclick="detayOnayla(${d.id})">Onayla</button><button class="b" onclick="detayTekrar(${d.id})">Kodu tekrar gönder</button>
