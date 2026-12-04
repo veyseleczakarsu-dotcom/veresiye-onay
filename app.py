@@ -4412,12 +4412,14 @@ class Isleyici(http.server.BaseHTTPRequestHandler):
 
     def _isle(self, method):
         # Başka bir sitenin tarayıcı üzerinden programa ulaşmasını engelle (DNS rebinding)
-        if not DIS_ERISIM:
-            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
-            if host not in ("127.0.0.1", "localhost", "::1"):
-                return self._gonder(403, "Izin yok", "text/plain")
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+        if not izinli_host(host):
+            return self._gonder(403, "Izin yok", "text/plain")
         u = urllib.parse.urlparse(self.path)
         yol = u.path
+        if method == "GET" and yol == "/kisayol":
+            # diğer bilgisayarın masaüstüne konacak kısayol: tıklayınca program bu adresle tarayıcıda açılır
+            return self._dosya(f"[InternetShortcut]\r\nURL=http://{self.headers.get('Host')}/\r\n".encode(), "Veresiye.url")
         if method == "GET" and not yol.startswith("/api/") and not yol.startswith("/belge/") and not yol.startswith("/dokum/"):
             return self._statik(yol)
         veri = {}
@@ -4558,6 +4560,47 @@ class Sunucu(http.server.ThreadingHTTPServer):
 
 
 DIS_ERISIM = CFG.get("genel", "dis_erisim").strip().lower() == "evet"
+_AG_ONBELLEK = {"zaman": 0.0, "adresler": [], "adlar": set()}
+
+
+def ag_adresleri():
+    """Bu bilgisayarın yerel ağdaki adresleri ve adı (diğer bilgisayarlar programa bunlarla bağlanır)."""
+    import socket
+    if time.time() - _AG_ONBELLEK["zaman"] < 60:
+        return _AG_ONBELLEK
+    ipler = []
+    try:  # asıl ağ kartının adresi (dışarıya paket gitmez, sadece yol seçilir)
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            u.connect(("10.255.255.255", 1))
+            ipler.append(u.getsockname()[0])
+        finally:
+            u.close()
+    except OSError:
+        pass
+    ad = socket.gethostname()
+    try:
+        ipler += socket.gethostbyname_ex(ad)[2]
+    except OSError:
+        pass
+    ipler = [i for i in dict.fromkeys(ipler) if not i.startswith("127.") and not i.startswith("169.254.")]
+    _AG_ONBELLEK.update(zaman=time.time(), adresler=ipler, ad=ad,
+                        adlar={ad.lower(), ad.lower() + ".local", *ipler, "127.0.0.1", "localhost", "::1"})
+    return _AG_ONBELLEK
+
+
+def izinli_host(host):
+    """1.0.37: ağ açıkken de sadece bu bilgisayarın kendi adı ya da adresiyle gelen istekler kabul edilir
+    (başka bir sitenin tarayıcı üzerinden programa ulaşması, DNS rebinding, engellenir)."""
+    host = host.lower()
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return True
+    if not DIS_ERISIM:
+        return False
+    if host in ag_adresleri()["adlar"]:
+        return True
+    _AG_ONBELLEK["zaman"] = 0.0  # adres değişmiş olabilir (DHCP): bir kez yeniden bak
+    return host in ag_adresleri()["adlar"]
 
 
 # ----------------------------------------------------------------- otomatik güncelleme
@@ -4852,6 +4895,33 @@ def api_guncelleme(ctx, con):
 @route("POST", "/api/guncelleme/kontrol", yonetici=True)
 def api_guncelleme_kontrol(ctx, con):
     return dict(guncelleme_kontrol(), surum=SURUM)
+
+
+@route("GET", "/api/ag", yonetici=True)
+def api_ag(ctx, con):
+    a = ag_adresleri()
+    port = CFG.getint("genel", "port")
+    return {"acik": DIS_ERISIM, "ayarda_acik": CFG.get("genel", "dis_erisim").strip().lower() == "evet",
+            "bu_bilgisayar": _yerel(ctx), "bilgisayar_adi": a.get("ad"), "port": port,
+            "adresler": [f"http://{x}:{port}" for x in [a.get("ad")] + a["adresler"] if x],
+            "yeniden_baslatabilir": bool(EXE_YOLU), "deneme": DENEME}
+
+
+@route("POST", "/api/ag", yonetici=True)
+def api_ag_ayar(ctx, con):
+    """Diğer bilgisayarlardan bağlanmayı açar/kapatır. Sadece programın kurulu olduğu (ana) bilgisayardan."""
+    if not _yerel(ctx):
+        raise ApiHata("Bu ayar sadece ana bilgisayardan (programın kurulu olduğu) değiştirilebilir.", 403)
+    if DENEME:
+        raise ApiHata("Deneme ortamında bu ayar değiştirilemez.")
+    acik = bool(ctx["veri"].get("acik"))
+    _ayar_yaz("genel", "dis_erisim", "evet" if acik else "hayir")
+    denetime_yaz(con, ctx["personel"]["id"], "AG_ERISIMI", None, {"acik": acik})
+    con.commit()
+    if EXE_YOLU:
+        _programi_yeniden_ac(_oturum_devri_hazirla(ctx["token"]))
+        return {"ok": True, "yeniden_aciliyor": True}
+    return {"ok": True, "yeniden_aciliyor": False}
 
 
 @route("POST", "/api/guncelleme/yeniden_baslat")

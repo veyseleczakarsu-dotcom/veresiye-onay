@@ -87,6 +87,7 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
   <p><input id="gPin" type="password" inputmode="numeric" placeholder="Şifre" style="width:100%" onkeydown="if(event.key==='Enter')girisYap()"></p>
   <div id="gMesaj"></div>
   <button class="b birincil" onclick="girisYap()">Giriş</button>
+  <p id="gKisayol" class="soluk gizli" style="margin-top:14px">Bu bilgisayardan her gün kolay açmak için: <a href="/kisayol" download="Veresiye.url">masaüstü kısayolunu indir</a></p>
 </div></main>
 
 <!-- YENİ VERESİYE -->
@@ -285,6 +286,12 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
     <button class="b" onclick="zincirKontrol()">Şimdi kontrol et</button>
     <div id="zMesaj"></div>
   </div>
+  <div class="kart" id="agKart">
+    <h2>Eczanedeki diğer bilgisayarlardan kullanma</h2>
+    <p class="soluk">Kayıtlar tek yerde, bu (ana) bilgisayarda durur. Diğer bilgisayarlara program kurulmaz; onlar tarayıcıdan bu bilgisayara bağlanır. Bunun için bu bilgisayar ve program açık olmalı.</p>
+    <div id="agDurum">Bakılıyor…</div>
+    <div id="agMesaj"></div>
+  </div>
   <div class="kart">
     <h2>SMS ayarları (Netgsm)</h2>
     <p class="soluk">Şu anki SMS modu: <b id="smsMod"></b>. Netgsm bilgilerinizi yazıp kaydedin, sonra kendi telefonunuza deneme SMS'i gönderin.</p>
@@ -337,7 +344,7 @@ const gizle = id => $(id).classList.add('gizli');
 const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
 const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
-const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',YEDEKTEN_GERI_YUKLENDI:'Yedekten geri yüklendi',EK_YEDEK_KLASORU:'İkinci yedek yeri ayarlandı',KISMI_ODEME_GERI_ALINDI:'Kısmi ödeme geri alındı (hasta onayladı)',ILAC_ODENDI:'İlaç ödendi (hasta onayladı)',YAKIN_YETKI_KODU_GONDERILDI:'Yakın yetkisi için hastaya kod',YAKIN_YETKILENDIRILDI:'Hasta yakınına yetki verdi',YAKIN_YETKISI_KALDIRILDI:'Yakının yetkisi kaldırıldı',ILAC_ODEMESI_GERI_ALINDI:'İlaç ödemesi geri alındı (hasta onayladı)',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi',ILAC_ADI_DEGISTI:'İlaç adı değiştirildi',ILAC_EKLENDI:'Yeni ilaç barkodu',HATALI_GIRIS:'Hatalı şifre denemesi',GUNLUK_OZET_GONDERILDI:'Günlük özet e-postası gönderildi',EPOSTA_AYARLANDI:'E-posta ayarı değişti',KAYITLAR_SIFIRLANDI:'Deneme kayıtları temizlendi',SMS_AYARLANDI:'SMS ayarı değişti'};
+const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',YEDEKTEN_GERI_YUKLENDI:'Yedekten geri yüklendi',EK_YEDEK_KLASORU:'İkinci yedek yeri ayarlandı',KISMI_ODEME_GERI_ALINDI:'Kısmi ödeme geri alındı (hasta onayladı)',ILAC_ODENDI:'İlaç ödendi (hasta onayladı)',YAKIN_YETKI_KODU_GONDERILDI:'Yakın yetkisi için hastaya kod',YAKIN_YETKILENDIRILDI:'Hasta yakınına yetki verdi',YAKIN_YETKISI_KALDIRILDI:'Yakının yetkisi kaldırıldı',ILAC_ODEMESI_GERI_ALINDI:'İlaç ödemesi geri alındı (hasta onayladı)',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi',ILAC_ADI_DEGISTI:'İlaç adı değiştirildi',ILAC_EKLENDI:'Yeni ilaç barkodu',HATALI_GIRIS:'Hatalı şifre denemesi',GUNLUK_OZET_GONDERILDI:'Günlük özet e-postası gönderildi',EPOSTA_AYARLANDI:'E-posta ayarı değişti',KAYITLAR_SIFIRLANDI:'Deneme kayıtları temizlendi',SMS_AYARLANDI:'SMS ayarı değişti',AG_ERISIMI:'Diğer bilgisayarlardan bağlanma ayarı değişti'};
 
 async function api(yol, veri) {
   const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json', 'X-Veresiye':'1'}, body: JSON.stringify(veri)};
@@ -370,7 +377,7 @@ async function baslat() {
   if (DURUM.kurulum_gerekli) { goster('kurulum'); $('kAd').focus(); eskiAra('eskiKurulumIc', true); return; }
   if (!DURUM.personel) {
     $('gPersonel').innerHTML = DURUM.personeller.map(p => `<option value="${p.id}">${esc(p.ad)}</option>`).join('');
-    $('gPersonel').classList.toggle('gizli', !!DURUM.ad_ile_giris); $('gAd').classList.toggle('gizli', !DURUM.ad_ile_giris);
+    $('gPersonel').classList.toggle('gizli', !!DURUM.ad_ile_giris); $('gAd').classList.toggle('gizli', !DURUM.ad_ile_giris); $('gKisayol').classList.toggle('gizli', !DURUM.ad_ile_giris);
     goster('giris'); $('gPin').value=''; $('gPin').focus(); return;
   }
   goster('menu');
@@ -386,7 +393,7 @@ function sayfa(ad) {
   if (ad === 'yeni') { if (!HASTA) $('hAra').focus(); else odakBarkod(); }
   if (ad === 'kayitlar') kayitlariGetir();
   if (ad === 'hastalar') hastalariGetir();
-  if (ad === 'yonetim') { personelGetir(); gunDurum(); yedekDurum(); epostaDurum(); $('smsMod').textContent = DURUM.sms_saglayici; smsAyarDurum(); $('sifirlaKart').classList.toggle('gizli', !!DURUM.deneme); if (!DURUM.deneme) sifirlaKontrol(); }
+  if (ad === 'yonetim') { personelGetir(); gunDurum(); yedekDurum(); epostaDurum(); $('smsMod').textContent = DURUM.sms_saglayici; smsAyarDurum(); $('sifirlaKart').classList.toggle('gizli', !!DURUM.deneme); if (!DURUM.deneme) sifirlaKontrol(); agDurum(); }
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => sayfa(b.dataset.sayfa));
 
@@ -459,6 +466,26 @@ async function epostaKaydet() {
     else await epostaDurum();
     $('eDurum').innerHTML = r.kapali ? 'Günlük özet kapatıldı.' : `<span style="color:var(--ok,#065f2c)"><b>Özet ${esc(r.alici)} adresine gönderildi.</b> Gelen kutunuza bakın (birkaç dakika sürebilir, gelmezse Spam klasörüne bakın).</span>`;
   } catch (e) { $('eDurum').innerHTML = `<span style="color:var(--hata)">${esc(e.message)}</span>`; }
+}
+async function agDurum() {
+  let a; try { a = await api('/api/ag'); } catch (e) { return $('agDurum').textContent = e.message; }
+  if (a.deneme) return $('agDurum').textContent = 'Deneme ortamında bu ayar kullanılamaz.';
+  const adr = a.adresler.map(x => `<div style="font-size:18px;margin:4px 0"><b>${esc(x)}</b></div>`).join('');
+  $('agDurum').innerHTML = a.acik
+    ? `<p><span class="etiket e-odendi">AÇIK</span> Diğer bilgisayarlarda Microsoft Edge'i açıp adres çubuğuna şunlardan <b>birini</b> yazın (önce ilkini deneyin):</p>${adr}
+       <p class="soluk">Personel orada adını ve şifresini yazarak girer. Giriş ekranındaki "masaüstü kısayolunu indir" bağlantısıyla o bilgisayara kısayol da konabilir.</p>`
+      + (a.bu_bilgisayar ? `<button class="b" onclick="agAyar(false)">Diğer bilgisayarlardan bağlanmayı kapat</button>` : '')
+    : `<p><span class="etiket e-acik">KAPALI</span> Şu an program sadece bu bilgisayardan kullanılabilir.</p>`
+      + (a.bu_bilgisayar ? `<button class="b birincil" onclick="agAyar(true)">Diğer bilgisayarlardan bağlanmayı aç</button>` : '');
+}
+async function agAyar(acik) {
+  if (ISLEM_ID) return alert('Önce yarım kalan veresiye işlemini bitirin.');
+  if (!confirm(acik ? 'Diğer bilgisayarlardan bağlanma açılsın mı? Program birkaç saniye kapanıp yeniden açılacak.' : 'Diğer bilgisayarlardan bağlanma kapatılsın mı? Program yeniden açılacak.')) return;
+  try {
+    const r = await api('/api/ag', {acik});
+    if (r.yeniden_aciliyor) document.body.innerHTML = '<p style="padding:40px;font-size:18px">Program yeniden açılıyor… Windows "erişime izin verilsin mi" diye sorarsa <b>Erişime izin ver</b> düğmesine basın.</p>';
+    else mesaj('agMesaj', 'bilgi', 'Ayar kaydedildi. Programı kapatıp yeniden açın.');
+  } catch (e) { mesaj('agMesaj', 'hata', e.message); }
 }
 async function sifirlaKontrol() {
   // gerçek SMS ile onaylanmış kayıt varsa temizleme düğmesi hiç gösterilmez (sunucu da reddeder)
