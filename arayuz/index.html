@@ -96,7 +96,7 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
   <p><input id="gPin" type="password" inputmode="numeric" placeholder="Şifre" style="width:100%" onkeydown="if(event.key==='Enter')girisYap()"></p>
   <div id="gMesaj"></div>
   <button class="b birincil" onclick="girisYap()">Giriş</button>
-  <p id="gKisayol" class="soluk gizli" style="margin-top:14px">Bu bilgisayardan her gün kolay açmak için: <a href="/kisayol" download="Veresiye.url">masaüstü kısayolunu indir</a></p>
+  <p id="gKisayol" class="soluk gizli" style="margin-top:14px">Bu bilgisayara masaüstü kısayolu koymak için: masaüstünde boş yere sağ tıklayın &gt; <b>Yeni</b> &gt; <b>Kısayol</b>. Kutuya <b id="gAdres"></b> yazın, <b>İleri</b>'ye basın, ad olarak <b>Veresiye</b> yazıp <b>Son</b>'a basın.</p>
 </div></main>
 
 <!-- YENİ VERESİYE -->
@@ -393,7 +393,7 @@ async function baslat() {
   if (DURUM.kurulum_gerekli) { goster('kurulum'); $('kAd').focus(); eskiAra('eskiKurulumIc', true); return; }
   if (!DURUM.personel) {
     $('gPersonel').innerHTML = DURUM.personeller.map(p => `<option value="${p.id}">${esc(p.ad)}</option>`).join('');
-    $('gPersonel').classList.toggle('gizli', !!DURUM.ad_ile_giris); $('gAd').classList.toggle('gizli', !DURUM.ad_ile_giris); $('gKisayol').classList.toggle('gizli', !DURUM.ad_ile_giris);
+    $('gPersonel').classList.toggle('gizli', !!DURUM.ad_ile_giris); $('gAd').classList.toggle('gizli', !DURUM.ad_ile_giris); $('gKisayol').classList.toggle('gizli', !DURUM.ad_ile_giris); $('gAdres').textContent = location.origin;
     goster('giris'); $('gPin').value=''; $('gPin').focus(); return;
   }
   goster('menu');
@@ -495,7 +495,7 @@ async function agDurum() {
   const adr = a.adresler.map(x => `<div style="font-size:18px;margin:4px 0"><b>${esc(x)}</b></div>`).join('');
   $('agDurum').innerHTML = a.acik
     ? `<p><span class="etiket e-odendi">AÇIK</span> Diğer bilgisayarlarda Microsoft Edge'i açıp adres çubuğuna şunlardan <b>birini</b> yazın (önce ilkini deneyin):</p>${adr}
-       <p class="soluk">Personel orada adını ve şifresini yazarak girer. Giriş ekranındaki "masaüstü kısayolunu indir" bağlantısıyla o bilgisayara kısayol da konabilir.</p>`
+       <p class="soluk">Personel orada adını ve şifresini yazarak girer. Giriş ekranının altında, o bilgisayara masaüstü kısayolu koymanın yolu yazar.</p>`
       + (a.bu_bilgisayar ? `<button class="b" onclick="agAyar(false)">Diğer bilgisayarlardan bağlanmayı kapat</button>` : '')
     : `<p><span class="etiket e-acik">KAPALI</span> Şu an program sadece bu bilgisayardan kullanılabilir.</p>`
       + (a.bu_bilgisayar ? `<button class="b birincil" onclick="agAyar(true)">Diğer bilgisayarlardan bağlanmayı aç</button>` : '');
