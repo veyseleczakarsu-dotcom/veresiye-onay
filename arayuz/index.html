@@ -576,6 +576,17 @@ async function hastalariGetir() {
                 : `<button class="b" onclick="hastaAktifEt(${i})">Aktif yap</button>`}</td></tr>`).join('')
     || '<tr><td colspan="6" class="soluk">Hasta bulunamadı.</td></tr>';
 }
+function gunIso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function dokumAc(hid, ay) {
+  let bas = '', bit = '';
+  if (ay > 0) { const d = new Date(); d.setMonth(d.getMonth() - ay); bas = gunIso(d); bit = gunIso(new Date()); }
+  else if (ay < 0) {
+    bas = $('dkBas').value; bit = $('dkBit').value;
+    if (!bas && !bit) return alert('Önce başlangıç ve bitiş tarihini seçin.');
+    if (bas && bit && bas > bit) return alert('Başlangıç tarihi bitiş tarihinden sonra olamaz.');
+  }
+  location.href = `/dokum/${hid}` + (bas || bit ? `?bas=${bas}&bit=${bit}` : '');
+}
 let HK_HASTA = null, DETAY_GERI = null;
 async function hastaKayitlari(i) {
   if (i !== undefined) HK_HASTA = HL[i];
@@ -584,7 +595,13 @@ async function hastaKayitlari(i) {
   const acik = l.filter(x => x.durum === 'onaylandi' && !x.odeme_zamani).length;
   $('modalIc').innerHTML = `<div class="satir"><h2 style="margin:0">${esc(h.ad_soyad)}</h2><span style="margin-left:auto"></span><button class="b" onclick="modalKapat()">Kapat</button></div>
     <p class="soluk">${esc(h.telefon_g)}${h.tc_kimlik ? ' · T.C. ' + esc(h.tc_kimlik) : ''} · ${l.length} kayıt${acik ? ` · <span class="etiket e-acik">${acik} açık borç</span>` : ''}</p>
-    <p style="margin:4px 0"><a class="b birincil" href="/dokum/${h.id}" style="text-decoration:none;display:inline-block">Hesap dökümü (özet + tüm kayıtlar, yazdırılabilir)</a></p>
+    <div style="margin:6px 0;padding:8px 10px;border:1px solid var(--cizgi);border-radius:8px"><b>Hesap dökümü</b> <span class="soluk">(yazdırılabilir; hangi tarihler arası?)</span>
+      <div class="satir" style="margin-top:6px;flex-wrap:wrap;gap:6px">
+        <button class="b birincil" onclick="dokumAc(${h.id},1)">Son 1 ay</button> <button class="b birincil" onclick="dokumAc(${h.id},3)">Son 3 ay</button>
+        <button class="b birincil" onclick="dokumAc(${h.id},6)">Son 6 ay</button> <button class="b birincil" onclick="dokumAc(${h.id},12)">Son 1 yıl</button>
+        <button class="b" onclick="dokumAc(${h.id},0)">Bütün kayıtlar</button></div>
+      <div class="satir" style="margin-top:6px;flex-wrap:wrap;gap:6px">Ya da tarih seçin: <input type="date" id="dkBas"> – <input type="date" id="dkBit">
+        <button class="b" onclick="dokumAc(${h.id},-1)">Bu tarihler arasını aç</button></div></div>
     <div id="yakinBolum" style="margin:8px 0;padding:8px 10px;border:1px solid var(--cizgi);border-radius:8px"></div>
     ${DURUM.personel.yonetici && l.some(x => x.odeme_zamani || x.odenen_ilac || (x.kismi_odemeler || []).some(k => !k.iptal_zamani)) ? `<p style="margin:4px 0"><button class="b" onclick="odemeDuzelt()">Ödemeyi düzelt (yanlış düşülen kaydı, ilacı ya da kısmi ödemeyi geri al)</button></p>` : ''}
     ${acik > 1 ? `<div class="satir" style="margin:6px 0 10px"><label><input type="checkbox" id="hkTumu" onchange="document.querySelectorAll('.hkSec').forEach(c => c.checked = this.checked); hkSay()"> <b>Tüm açık borçları seç</b></label>

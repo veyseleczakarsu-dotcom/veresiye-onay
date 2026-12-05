@@ -4115,6 +4115,11 @@ def dokum_html(con, hid, bas="", bit="", yonetici=True):
     if bit:
         kosul.append("substr(i.olusturma,1,10) <= ?"); par.append(bit)
     liste = [islem_ozet(con, r) for r in con.execute(ISLEM_SORGU + " WHERE " + " AND ".join(kosul) + " ORDER BY i.olusturma", par)]
+    disarida_acik = 0
+    if bas or bit:
+        icerde = {x["id"] for x in liste}
+        disarida_acik = sum(1 for r in con.execute("SELECT id FROM islem WHERE hasta_id=? AND durum='onaylandi' AND odeme_zamani IS NULL", (hid,))
+                            if r["id"] not in icerde)
     onayli = [x for x in liste if x["durum"] == "onaylandi"]
     kanitsiz = sum(1 for x in onayli if x["kanit"] in ("test", "yok"))
     kapali = [x for x in onayli if x["odeme_zamani"]]
@@ -4181,8 +4186,14 @@ th{{background:#eee}} .ok{{color:#065f2c}} .no{{color:#9a1b1b}} tr.kapali td{{co
 <h2>{esc(h['ad_soyad'])} &middot; {telefon_goster(h['telefon'])}{f" &middot; T.C. {esc(h['tc_kimlik'] if yonetici else tc_maske(h['tc_kimlik']))}" if h['tc_kimlik'] else ""}</h2>
 <form class="np" method="get" onsubmit="event.preventDefault();location.replace('/dokum/{hid}?bas='+this.bas.value+'&bit='+this.bit.value)">
 Tarih aralığı (alım tarihine göre): <input type="date" name="bas" value="{bas}"> – <input type="date" name="bit" value="{bit}">
-<button>Göster</button> <button type="button" onclick="location.replace('/dokum/{hid}')">Hepsi</button></form>
+<button>Göster</button></form>
+<div class="np">Hızlı seçim: <button type="button" onclick="ay(1)">Son 1 ay</button> <button type="button" onclick="ay(3)">Son 3 ay</button>
+<button type="button" onclick="ay(6)">Son 6 ay</button> <button type="button" onclick="ay(12)">Son 1 yıl</button>
+<button type="button" onclick="location.replace('/dokum/{hid}')">Bütün kayıtlar</button></div>
+<script>function g(d){{return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}}
+function ay(n){{const d=new Date();d.setMonth(d.getMonth()-n);location.replace('/dokum/{hid}?bas='+g(d)+'&bit='+g(new Date()))}}</script>
 <p><b>{aralik}</b></p>
+{f"<p class='no'><b>Dikkat:</b> Bu tarih aralığının dışında bu hastanın <b>{disarida_acik}</b> açık (ödenmemiş) veresiyesi daha var. Hepsini görmek için &quot;Bütün kayıtlar&quot;a basın.</p>" if disarida_acik else ""}
 <h2>Özet</h2>{ozet}
 <h2>Veresiyeler</h2>
 <table><tr><th>No</th><th>Alım tarihi</th><th>İlaçlar</th><th>Durum</th><th>Borçtan düşülme</th><th>Kısmi ödemeler</th></tr>{satirlar}</table>
