@@ -762,7 +762,7 @@ def eposta_dongusu():
     time.sleep(60)
     while True:
         try:
-            if eposta_ayarli():
+            if eposta_ayarli() and not tasindi():
                 simdi_dt = datetime.now().astimezone()
                 son = _son_ozet_gunu()
                 bugun = simdi_dt.date()
@@ -1295,7 +1295,7 @@ def api_durum(ctx, con):
     return {"uygulama": "VeresiyeOnay", "surum": SURUM,
             "kurulum_gerekli": kurulum, "eczane_adi": CFG.get("genel", "eczane_adi"),
             "sms_saglayici": CFG.get("sms", "saglayici"), "test_modu": test_modu(), "deneme": DENEME,
-            "yeniden_baslatabilir": bool(EXE_YOLU),
+            "yeniden_baslatabilir": bool(EXE_YOLU), "tasindi": tasindi(),
             "db_saglik": DB_SAGLIK if p else {"dosya": DB_SAGLIK["dosya"], "zincir_saglam": DB_SAGLIK["zincir_saglam"],
                                                "anlam": bool(DB_SAGLIK.get("anlam"))},
             "oturum_dakika": OTURUM_SURESI // 60,
@@ -3167,7 +3167,7 @@ def gelen_bilgi_dongusu():
     time.sleep(90)
     while True:
         try:
-            if not test_modu():
+            if not test_modu() and not tasindi():
                 with LOCK:
                     c = baglan()
                     try:
@@ -4417,6 +4417,10 @@ class Isleyici(http.server.BaseHTTPRequestHandler):
             return self._gonder(403, "Izin yok", "text/plain")
         u = urllib.parse.urlparse(self.path)
         yol = u.path
+        if tasindi() and yol != "/api/durum" and (yol.startswith("/api/") or yol.startswith("/belge/") or yol.startswith("/dokum/")):
+            # 1.0.38: kayıtlar başka (ana) bilgisayara taşındıysa bu bilgisayarda hiçbir kayıt açılmaz ve yazılmaz
+            return self._gonder(410, json.dumps({"hata": "Bu bilgisayardaki kayıtlar başka bilgisayara taşındı. Programı "
+                                                         "ana bilgisayarın adresinden kullanın."}))
         if method == "GET" and yol == "/kisayol":
             # diğer bilgisayarın masaüstüne konacak kısayol: tıklayınca program bu adresle tarayıcıda açılır
             return self._dosya(f"[InternetShortcut]\r\nURL=http://{self.headers.get('Host')}/\r\n".encode(), "Veresiye.url")
@@ -4561,6 +4565,11 @@ class Sunucu(http.server.ThreadingHTTPServer):
 
 DIS_ERISIM = CFG.get("genel", "dis_erisim").strip().lower() == "evet"
 _AG_ONBELLEK = {"zaman": 0.0, "adresler": [], "adlar": set()}
+
+
+def tasindi():
+    """Kayıtlar başka bilgisayara taşındıysa taşınma zamanı (ayarlar.ini [genel] tasindi), yoksa boş."""
+    return CFG.get("genel", "tasindi", fallback="").strip() if not DENEME else ""
 
 
 def ag_adresleri():
@@ -4922,6 +4931,27 @@ def api_ag_ayar(ctx, con):
         _programi_yeniden_ac(_oturum_devri_hazirla(ctx["token"]))
         return {"ok": True, "yeniden_aciliyor": True}
     return {"ok": True, "yeniden_aciliyor": False}
+
+
+@route("POST", "/api/tasindi", yonetici=True)
+def api_tasindi(ctx, con):
+    """Kayıtlar kasadaki (ana) bilgisayara taşınırken eski bilgisayarda kayıt tutmayı kalıcı olarak kapatır.
+    Kayıt dosyası silinmez (arşiv olarak kalır); ayar ayarlar.ini'de olduğu için taşınan kopyaya geçmez."""
+    if not _yerel(ctx):
+        raise ApiHata("Bu işlem sadece bu bilgisayarın kendisinden yapılabilir.", 403)
+    if DENEME:
+        raise ApiHata("Deneme ortamında bu işlem yapılamaz. Önce deneme ortamını kapatın.")
+    if ctx["veri"].get("onay") != "TAŞIDIM":
+        raise ApiHata("Onaylamak için büyük harflerle TAŞIDIM yazın.")
+    zaman = simdi()
+    denetime_yaz(con, ctx["personel"]["id"], "KAYITLAR_TASINDI", None, {"zaman": zaman})
+    con.commit()
+    yedek_al()
+    _ayar_yaz("genel", "tasindi", zaman)
+    _ayar_yaz("genel", "dis_erisim", "hayir")
+    SESSIONS.clear()
+    ctx["cerez"] = ""
+    return {"ok": True}
 
 
 @route("POST", "/api/guncelleme/yeniden_baslat")
