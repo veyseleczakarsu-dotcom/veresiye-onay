@@ -5235,6 +5235,11 @@ def _edge_yolu():
 def pencere_ac(adres, srv=None):
     """Programı kendi penceresinde açar. Sırayla: pywebview penceresi, Edge uygulama penceresi, normal tarayıcı.
     pywebview penceresi kapanınca program da kapanır. True dönerse pencere kapanmıştır."""
+    # 1.0.40: bilgisayarda Fiddler gibi bir vekil (proxy) programı kuruluysa, programın kendi penceresi ona takılmasın
+    # (kendi bilgisayarımızdaki adrese doğrudan bağlanılır)
+    ek = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+    if "--no-proxy-server" not in ek:
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (ek + " --no-proxy-server").strip()
     try:
         import webview  # pywebview (exe yapılırken pakete eklenir)
         try:
@@ -5250,7 +5255,7 @@ def pencere_ac(adres, srv=None):
     edge = _edge_yolu() if os.name == "nt" else None
     if edge:
         import subprocess
-        subprocess.Popen([edge, f"--app={adres}", "--window-size=1280,880",
+        subprocess.Popen([edge, f"--app={adres}", "--window-size=1280,880", "--no-proxy-server",
                           "--user-data-dir=" + os.path.join(VERI_DIR, "pencere_ayarlari")])
     else:
         webbrowser.open(adres)
