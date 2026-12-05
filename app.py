@@ -1390,26 +1390,8 @@ def api_eski_kayit_al(ctx, con):
     except OSError:
         raise ApiHata("Seçilen dosya okunamadı.")
     try:
-        k = sqlite3.connect(f"file:{kopya}?mode=ro", uri=True)
-        k.row_factory = sqlite3.Row
-        try:
-            if k.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                raise ApiHata("Seçilen dosya bozuk; alınmaz.")
-            kden = k.execute("SELECT * FROM denetim ORDER BY id").fetchall()
-        finally:
-            k.close()
-        if not _zincir_dogrula_rows(kden)[0]:
-            raise ApiHata("Bu dosyanın denetim zinciri bozuk (kayıtları program dışından değiştirilmiş olabilir); alınmaz.")
-        if (any(d["olay"] in ("DENEME_ORTAMI_KURULDU", "DENEME_KAYDI") for d in kden)
-                or os.path.normcase(os.path.abspath(os.path.dirname(yol))) == os.path.normcase(os.path.abspath(DENEME_DIR))):
-            raise ApiHata("Bu bir deneme ortamı dosyası; içindeki kayıtlar gerçek değil, alınmaz.")
-        con.close()
-        yedek_al()  # şimdiki (boş) kayıtların yedeği
-        kaynak = sqlite3.connect(f"file:{kopya}?mode=ro", uri=True)
-        hedef = sqlite3.connect(DB_PATH)
-        kaynak.backup(hedef)  # kontrol edilmiş kopya aktarılır; eski dosyanın kendisi değişmez
-        kaynak.close()
-        hedef.close()
+        _kopyayi_yukle(con, kopya, os.path.normcase(os.path.abspath(os.path.dirname(yol))) ==
+                       os.path.normcase(os.path.abspath(DENEME_DIR)))
     finally:
         try:
             os.remove(kopya)
@@ -1417,28 +1399,185 @@ def api_eski_kayit_al(ctx, con):
             pass
     # eski klasörde SMS ayarı yapılmışsa ve burada hâlâ test modundaysa SADECE SMS ve eczane adı ayarları alınır
     eski_ayar = os.path.join(os.path.dirname(yol), "ayarlar.ini")
-    ayar_alindi = False
-    if os.path.isfile(eski_ayar) and test_modu():
+    c = None
+    if os.path.isfile(eski_ayar):
         c = configparser.ConfigParser(interpolation=None)  # şifrelerde % olabilir
         try:
             c.read(eski_ayar, encoding="utf-8")
         except (configparser.Error, UnicodeDecodeError):
             c = None
-        saglayici = c.get("sms", "saglayici", fallback="sahte").strip().lower() if c else "sahte"
-        if saglayici in GERCEK_SAGLAYICI:
-            izinli = {"netgsm": ("kullanici_kodu", "sifre", "baslik"), "iletimerkezi": ("api_key", "api_secret", "baslik")}
-            for anahtar in izinli[saglayici]:
-                _ayar_yaz(saglayici, anahtar, c.get(saglayici, anahtar, fallback=""))
-            ad = c.get("genel", "eczane_adi", fallback="").strip()
-            if ad:
-                _ayar_yaz("genel", "eczane_adi", ad[:60])
-            _ayar_yaz("sms", "saglayici", saglayici)
-            ayar_alindi = True
+    ayar_alindi = _ayarlari_al(_izinli_ayarlar(c)) if c else False
+    _yukleme_bitir(yol)
+    SESSIONS.clear()
+    ctx["cerez"] = ""
+    return {"ok": True, "ayar_alindi": ayar_alindi, "ozet": _db_ozet(DB_PATH)}
+
+
+IZINLI_AYAR = {"netgsm": ("kullanici_kodu", "sifre", "baslik"), "iletimerkezi": ("api_key", "api_secret", "baslik")}
+
+
+def _izinli_ayarlar(c):
+    """Başka kurulumdan alınabilecek ayarlar: sadece SMS firması bilgileri ve eczane adı (izin listesi)."""
+    saglayici = c.get("sms", "saglayici", fallback="sahte").strip().lower()
+    if saglayici not in GERCEK_SAGLAYICI:
+        return {}
+    return {"saglayici": saglayici, "eczane_adi": c.get("genel", "eczane_adi", fallback="").strip()[:60],
+            "sms": {a: c.get(saglayici, a, fallback="") for a in IZINLI_AYAR[saglayici]}}
+
+
+def _ayarlari_al(a):
+    if not a or not test_modu() or a.get("saglayici") not in GERCEK_SAGLAYICI:
+        return False
+    for anahtar in IZINLI_AYAR[a["saglayici"]]:
+        _ayar_yaz(a["saglayici"], anahtar, str((a.get("sms") or {}).get(anahtar) or ""))
+    if a.get("eczane_adi"):
+        _ayar_yaz("genel", "eczane_adi", str(a["eczane_adi"])[:60])
+    _ayar_yaz("sms", "saglayici", a["saglayici"])
+    return True
+
+
+def _kopyayi_yukle(con, kopya, deneme_klasoru=False):
+    """Kontrol edilmiş kayıt kopyasını bu programın kayıt dosyası yapar (ilk kurulumda). con kapatılır."""
+    k = sqlite3.connect(f"file:{kopya}?mode=ro", uri=True)
+    k.row_factory = sqlite3.Row
+    try:
+        try:
+            if k.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ApiHata("Seçilen dosya bozuk; alınmaz.")
+            kden = k.execute("SELECT * FROM denetim ORDER BY id").fetchall()
+        except sqlite3.DatabaseError:
+            raise ApiHata("Gelen dosya bu programın kayıt dosyası değil ya da bozuk; alınmaz.")
+    finally:
+        k.close()
+    if not _zincir_dogrula_rows(kden)[0]:
+        raise ApiHata("Bu dosyanın denetim zinciri bozuk (kayıtları program dışından değiştirilmiş olabilir); alınmaz.")
+    if deneme_klasoru or any(d["olay"] in ("DENEME_ORTAMI_KURULDU", "DENEME_KAYDI") for d in kden):
+        raise ApiHata("Bu bir deneme ortamı dosyası; içindeki kayıtlar gerçek değil, alınmaz.")
+    con.close()
+    yedek_al()  # şimdiki (boş) kayıtların yedeği
+    kaynak = sqlite3.connect(f"file:{kopya}?mode=ro", uri=True)
+    hedef = sqlite3.connect(DB_PATH)
+    try:
+        kaynak.backup(hedef)  # kontrol edilmiş kopya aktarılır; eski dosyanın kendisi değişmez
+    finally:
+        kaynak.close()
+        hedef.close()
+
+
+def _yukleme_bitir(kaynak):
     db_hazirla(yedekle=False)
     c2 = baglan()
-    denetime_yaz(c2, None, "ESKI_KAYITLAR_ALINDI", None, {"kaynak": yol})
+    denetime_yaz(c2, None, "ESKI_KAYITLAR_ALINDI", None, {"kaynak": kaynak})
     c2.commit()
     c2.close()
+
+
+# ----------------------------------------------------------- 1.0.39: ağ üzerinden taşıma (USB'siz)
+TASIMA = {}  # eski bilgisayarda: tek kullanımlık geri alma anahtarının özeti
+
+
+@route("POST", "/api/tasima_ver", yonetici=True)
+def api_tasima_ver(ctx, con):
+    """ESKİ bilgisayarda çalışır: yeni (ana) bilgisayar bu adrese bağlanıp kayıtları ister. Önce burada kayıt tutma
+    kapatılır (arada yeni kayıt olmasın), sonra kayıtların tutarlı bir kopyası ve izinli ayarlar gönderilir."""
+    if _yerel(ctx):
+        raise ApiHata("Kayıtlar, yeni bilgisayardaki programın ilk açılış ekranından alınır.")
+    if DENEME or tasindi():
+        raise ApiHata("Bu bilgisayardaki kayıtlar taşınamaz (deneme ortamı ya da zaten taşınmış).")
+    zaman = simdi()
+    _ayar_yaz("genel", "tasindi", zaman)  # bu andan sonra bu bilgisayarda yeni istek kabul edilmez
+    try:
+        denetime_yaz(con, ctx["personel"]["id"], "KAYITLAR_TASINDI", None, {"zaman": zaman, "alan": ctx.get("istemci")})
+        con.commit()
+        yol = yedek_al()
+        if not yol:
+            raise ApiHata("Bu bilgisayarda kayıtların kopyası alınamadı. " + (YEDEK_HATA["son"] or ""))
+        with open(yol, "rb") as f:
+            veri = f.read()
+        c = configparser.ConfigParser(interpolation=None)
+        c.read(CFG_PATH, encoding="utf-8")
+        anahtar = secrets.token_urlsafe(24)
+        TASIMA["anahtar"] = sha256(anahtar)
+        return {"db": base64.b64encode(veri).decode(), "ozet": hashlib.sha256(veri).hexdigest(),
+                "ayar": _izinli_ayarlar(c), "geri_al": anahtar}
+    except Exception:
+        _ayar_yaz("genel", "tasindi", "")
+        raise
+
+
+@route("POST", "/api/tasima_iptal", giris=False)
+def api_tasima_iptal(ctx, con):
+    """Yeni bilgisayar kayıtları kuramazsa eski bilgisayardaki kapatmayı geri alır (tek kullanımlık anahtarla)."""
+    a = str(ctx["veri"].get("geri_al") or "")
+    if not TASIMA.get("anahtar") or not hmac.compare_digest(sha256(a), TASIMA["anahtar"]):
+        raise ApiHata("Geçersiz istek.", 403)
+    TASIMA.clear()
+    _ayar_yaz("genel", "tasindi", "")
+    denetime_yaz(con, None, "KAYIT_TASIMA_GERI_ALINDI", None, {})
+    con.commit()
+    return {"ok": True}
+
+
+def _uzak_istek(op, adres, yol, veri):
+    req = urllib.request.Request(adres + yol, data=json.dumps(veri).encode(),
+                                 headers={"Content-Type": "application/json", "X-Veresiye": "1"})
+    try:
+        with op.open(req, timeout=120) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            hata = json.loads(e.read()).get("hata")
+        except Exception:
+            hata = None
+        raise ApiHata("Eski bilgisayar: " + (hata or f"istek reddedildi ({e.code})."))
+    except (urllib.error.URLError, OSError, ValueError):
+        raise ApiHata("Eski bilgisayara bağlanılamadı. Adresi kontrol edin; eski bilgisayarda program açık olmalı ve "
+                      "Yönetim > 'Diğer bilgisayarlardan bağlanmayı aç' yapılmış olmalı.")
+
+
+@route("POST", "/api/tasima_al", giris=False)
+def api_tasima_al(ctx, con):
+    """YENİ bilgisayarda, ilk kurulumda: eski bilgisayara ağ üzerinden bağlanıp bütün kayıtları ve SMS ayarını alır."""
+    import http.cookiejar
+    if con.execute("SELECT COUNT(*) FROM personel").fetchone()[0] > 0 or not _iceri_alinabilir(con):
+        raise ApiHata("Bu programda zaten kayıt var; taşıma sadece ilk kurulumda yapılır.")
+    _kurulum_yerel(ctx)
+    v = ctx["veri"]
+    adres = str(v.get("adres") or "").strip().rstrip("/")
+    if not re.match(r"^https?://", adres):
+        adres = "http://" + adres
+    u = urllib.parse.urlparse(adres)
+    if u.scheme != "http" or not u.hostname or u.path not in ("", "/") or u.hostname in ("127.0.0.1", "localhost", "::1"):
+        raise ApiHata("Eski bilgisayarın adresini, orada Yönetim'de yazdığı gibi girin (ör. http://LAPTOP:8765).")
+    adres = f"http://{u.netloc}"
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}),  # eczane içi bağlantı vekil sunucudan geçmesin
+                                     urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    _uzak_istek(op, adres, "/api/giris", {"personel_ad": str(v.get("ad") or ""), "pin": str(v.get("pin") or "")})
+    r = _uzak_istek(op, adres, "/api/tasima_ver", {})
+    kopya = os.path.join(VERI_DIR, "tasima_kaynagi.tmp")
+    try:
+        veri = base64.b64decode(r.get("db") or "")
+        if hashlib.sha256(veri).hexdigest() != r.get("ozet"):
+            raise ApiHata("Kayıtlar eksik geldi; yeniden deneyin.")
+        with open(kopya, "wb") as f:
+            f.write(veri)
+        _kopyayi_yukle(con, kopya)
+    except Exception as e:
+        try:  # eski bilgisayarda kayıt tutma yeniden açılsın, kayıtlar orada kalsın
+            _uzak_istek(op, adres, "/api/tasima_iptal", {"geri_al": r.get("geri_al")})
+        except ApiHata:
+            pass
+        if isinstance(e, ApiHata):
+            raise
+        print("Taşıma kurulamadı:", e)
+        raise ApiHata("Kayıtlar bu bilgisayara kurulamadı; eski bilgisayarda kayıtlar olduğu gibi duruyor.")
+    finally:
+        try:
+            os.remove(kopya)
+        except OSError:
+            pass
+    ayar_alindi = _ayarlari_al(r.get("ayar"))
+    _yukleme_bitir(adres)
     SESSIONS.clear()
     ctx["cerez"] = ""
     return {"ok": True, "ayar_alindi": ayar_alindi, "ozet": _db_ozet(DB_PATH)}
@@ -4417,7 +4556,7 @@ class Isleyici(http.server.BaseHTTPRequestHandler):
             return self._gonder(403, "Izin yok", "text/plain")
         u = urllib.parse.urlparse(self.path)
         yol = u.path
-        if tasindi() and yol != "/api/durum" and (yol.startswith("/api/") or yol.startswith("/belge/") or yol.startswith("/dokum/")):
+        if tasindi() and yol not in ("/api/durum", "/api/tasima_iptal") and (yol.startswith("/api/") or yol.startswith("/belge/") or yol.startswith("/dokum/")):
             # 1.0.38: kayıtlar başka (ana) bilgisayara taşındıysa bu bilgisayarda hiçbir kayıt açılmaz ve yazılmaz
             return self._gonder(410, json.dumps({"hata": "Bu bilgisayardaki kayıtlar başka bilgisayara taşındı. Programı "
                                                          "ana bilgisayarın adresinden kullanın."}))

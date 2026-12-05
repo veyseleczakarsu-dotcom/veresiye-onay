@@ -70,8 +70,17 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
 <main id="kurulum" class="gizli">
 <div class="kart" id="eskiKurulum" style="max-width:640px;margin:30px auto 0"><h2>Daha önce kullandıysanız</h2>
   <div id="eskiKurulumIc" class="soluk">Bilgisayarda eski kayıtlar aranıyor…</div></div>
+<div class="kart" style="max-width:640px;margin:16px auto 0"><h2>Kayıtlar eczanedeki başka bir bilgisayardaysa</h2>
+  <p class="soluk">Kayıtları (hastalar, veresiyeler, personel ve şifreleri, SMS ayarı) o bilgisayardan ağ üzerinden alın. O bilgisayarda program açık olmalı ve Yönetim'de "Diğer bilgisayarlardan bağlanmayı aç" yapılmış olmalı. Alındıktan sonra o bilgisayarda kayıt tutma kendiliğinden kapanır.</p>
+  <p><input id="tAdres" placeholder="O bilgisayarın adresi (ör. http://LAPTOP:8765)" autocomplete="off" style="width:100%"></p>
+  <p><input id="tAd" placeholder="Yönetici adınız soyadınız" autocomplete="off" style="width:100%"></p>
+  <p><input id="tPin" type="password" inputmode="numeric" placeholder="Yönetici şifreniz" style="width:100%"></p>
+  <div id="tMesaj"></div>
+  <button class="b birincil" onclick="tasimaAl()">Kayıtları bu bilgisayara al</button>
+</div>
 <div class="kart ortala" style="margin-top:16px">
   <h2>İlk kurulum</h2>
+  <p class="soluk" style="color:#b42318"><b>Kayıtlarınız başka bir bilgisayardaysa burayı kullanmayın</b>; yukarıdan alın.</p>
   <p class="soluk">Programı ilk kez açıyorsunuz. Yönetici (eczacı) hesabını oluşturun.</p>
   <p><input id="kAd" placeholder="Adınız soyadınız" style="width:100%"></p>
   <p><input id="kPin" type="password" inputmode="numeric" placeholder="Şifre (4-8 rakam)" style="width:100%"></p>
@@ -350,7 +359,7 @@ const gizle = id => $(id).classList.add('gizli');
 const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mesaj = (id, tur, m) => $(id).innerHTML = m ? `<div class="mesaj m-${tur}">${esc(m)}</div>` : '';
 const tarih = iso => { if(!iso) return '-'; const d = new Date(iso); return d.toLocaleDateString('tr-TR') + ' ' + d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}); };
-const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',YEDEKTEN_GERI_YUKLENDI:'Yedekten geri yüklendi',EK_YEDEK_KLASORU:'İkinci yedek yeri ayarlandı',KISMI_ODEME_GERI_ALINDI:'Kısmi ödeme geri alındı (hasta onayladı)',ILAC_ODENDI:'İlaç ödendi (hasta onayladı)',YAKIN_YETKI_KODU_GONDERILDI:'Yakın yetkisi için hastaya kod',YAKIN_YETKILENDIRILDI:'Hasta yakınına yetki verdi',YAKIN_YETKISI_KALDIRILDI:'Yakının yetkisi kaldırıldı',ILAC_ODEMESI_GERI_ALINDI:'İlaç ödemesi geri alındı (hasta onayladı)',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi',ILAC_ADI_DEGISTI:'İlaç adı değiştirildi',ILAC_EKLENDI:'Yeni ilaç barkodu',HATALI_GIRIS:'Hatalı şifre denemesi',GUNLUK_OZET_GONDERILDI:'Günlük özet e-postası gönderildi',EPOSTA_AYARLANDI:'E-posta ayarı değişti',KAYITLAR_SIFIRLANDI:'Deneme kayıtları temizlendi',SMS_AYARLANDI:'SMS ayarı değişti',AG_ERISIMI:'Diğer bilgisayarlardan bağlanma ayarı değişti',KAYITLAR_TASINDI:'Kayıtlar başka bilgisayara taşındı'};
+const OLAY = {KISMI_ODEME:'Kısmi ödeme',HASTA_DUZELTILDI:'Bilgi düzeltildi',HASTA_SILINDI:'Hasta silindi',HASTA_PASIF:'Pasife alındı',HASTA_AKTIF:'Aktif yapıldı',HASTA_EKLENDI:'Hasta eklendi',OTURUM_GUNCELLEMEDE_DEVAM:'Güncelleme sonrası oturum sürdü',GUNCELLEME:'Program güncellendi',KAYIT_BIRLESTIRILDI:'Başka kayıt dosyası eklendi',ESKI_KAYITLAR_ALINDI:'Eski kayıtlar alındı',SMS_TESLIM_RAPORU:'SMS teslim raporu',SAAT_GERIYE_ALINMIS:'UYARI: saat geriye alınmış',TELEFON_DEGISIM_KODU:'Telefon değişimi için kod',TELEFON_DEGISTI:'Telefon değişti',SIFRE_DEGISTI:'Şifre değişti',SIFRE_SIFIRLANDI:'Şifre sıfırlandı',YEDEK_INDIRILDI:'Yedek indirildi',VERESIYE_ACILDI:'Veresiye açıldı',SMS_KODU_GONDERILDI:'Kod SMS ile gönderildi',SMS_GONDERILEMEDI:'SMS gönderilemedi',HATALI_KOD:'Hatalı kod',KOD_SURESI_DOLDU:'Kod süresi doldu',HASTA_KOD_ILE_ONAYLADI:'Hasta kodla onayladı',ISLEM_IPTAL:'İptal edildi',BORCTAN_DUSULDU:'Borçtan düşüldü',BORCTAN_DUSME_GERI_ALINDI:'Borçtan düşme geri alındı (hasta onayladı)',BILGI_SMS_GONDERILDI:'Hastaya bilgi SMS\'i',ODEME_ONAY_KODU_GONDERILDI:'Ödeme için hastaya onay kodu',ODEME_HASTA_ONAYLADI:'Hasta ödemeyi kodla onayladı',YEDEKTEN_GERI_YUKLENDI:'Yedekten geri yüklendi',EK_YEDEK_KLASORU:'İkinci yedek yeri ayarlandı',KISMI_ODEME_GERI_ALINDI:'Kısmi ödeme geri alındı (hasta onayladı)',ILAC_ODENDI:'İlaç ödendi (hasta onayladı)',YAKIN_YETKI_KODU_GONDERILDI:'Yakın yetkisi için hastaya kod',YAKIN_YETKILENDIRILDI:'Hasta yakınına yetki verdi',YAKIN_YETKISI_KALDIRILDI:'Yakının yetkisi kaldırıldı',ILAC_ODEMESI_GERI_ALINDI:'İlaç ödemesi geri alındı (hasta onayladı)',DENEME_KAYDI:'DENEME KAYDI',DENEME_ORTAMI_KURULDU:'Deneme ortamı kuruldu',DENEME_ORTAMINA_GECILDI:'Deneme ortamına geçildi',GERI_ALMA_KODU_GONDERILDI:'Geri alma için hastaya kod gönderildi',GIRIS:'Personel girişi',HASTA_EKLENDI:'Hasta eklendi',PERSONEL_EKLENDI:'Personel eklendi',PERSONEL_AKTIF:'Personel aktif',PERSONEL_PASIF:'Personel pasif',SMS_TEST:'SMS denemesi',ILAC_ADI_DEGISTI:'İlaç adı değiştirildi',ILAC_EKLENDI:'Yeni ilaç barkodu',HATALI_GIRIS:'Hatalı şifre denemesi',GUNLUK_OZET_GONDERILDI:'Günlük özet e-postası gönderildi',EPOSTA_AYARLANDI:'E-posta ayarı değişti',KAYITLAR_SIFIRLANDI:'Deneme kayıtları temizlendi',SMS_AYARLANDI:'SMS ayarı değişti',AG_ERISIMI:'Diğer bilgisayarlardan bağlanma ayarı değişti',KAYITLAR_TASINDI:'Kayıtlar başka bilgisayara taşındı',KAYIT_TASIMA_GERI_ALINDI:'Kayıt taşıma yarıda kaldı, geri alındı'};
 
 async function api(yol, veri) {
   const opt = veri === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json', 'X-Veresiye':'1'}, body: JSON.stringify(veri)};
@@ -878,6 +887,14 @@ async function eskiAl(yol, alan) {
     alert(`Kayıtlar alındı: ${r.ozet.hasta} hasta, ${r.ozet.islem} işlem. Eski şifrenizle giriş yapın.` + (r.ayar_alindi ? ' SMS ayarları da alındı; programı kapatıp açın.' : ''));
     location.reload();
   } catch (e) { mesaj(alan, 'hata', e.message); }
+}
+async function tasimaAl() {
+  mesaj('tMesaj', 'bilgi', 'Kayıtlar alınıyor, bir dakika kadar sürebilir. Bu pencereyi kapatmayın…');
+  try {
+    const r = await api('/api/tasima_al', {adres: $('tAdres').value, ad: $('tAd').value, pin: $('tPin').value});
+    alert(`Kayıtlar alındı: ${r.ozet.hasta} hasta, ${r.ozet.islem} işlem.` + (r.ayar_alindi ? ' SMS ayarı da alındı.' : '') + ' Eski bilgisayarda kayıt tutma kapatıldı. Şimdi aynı ad ve şifreyle giriş yapın.');
+    location.reload();
+  } catch (e) { mesaj('tMesaj', 'hata', e.message); }
 }
 async function kurulumYap() {
   if ($('kPin').value !== $('kPin2').value) return mesaj('kMesaj','hata','Şifreler aynı değil.');
