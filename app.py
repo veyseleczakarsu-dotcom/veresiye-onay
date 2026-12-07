@@ -4198,9 +4198,11 @@ def dokum_html(con, hid, bas="", bit="", yonetici=True):
         return "<br>".join(f"{gun(k['zaman'])}: {esc(k['tutar'] or '-')}" + (f" ({esc(k['ilac_adi'])})" if k.get("ilac_adi") else "")
                            + (" <s>geri alındı</s>" if k.get("iptal_zamani") else "") for k in x["kismi_odemeler"]) or ""
     def ilaclar(x):
-        return "<br>".join(esc(k["ilac_adi"]) + (f" ×{esc(k['adet'])}" if k["adet"] != 1 else "")
+        kutu = sum(int(k["adet"] or 1) for k in x["kalemler"])
+        ust = (f"<b>Toplam {kutu} kutu</b><br>" if len(x["kalemler"]) > 1 else "")
+        return ust + "<br>".join(f"{i + 1}. " + esc(k["ilac_adi"]) + (f" ×{esc(k['adet'])}" if k["adet"] != 1 else "")
                            + (f" <span class='ok'>(ödendi {gun(k['odeme_zamani'])})</span>"
-                              if k.get("odeme_zamani") and not x["odeme_zamani"] else "") for k in x["kalemler"])
+                              if k.get("odeme_zamani") and not x["odeme_zamani"] else "") for i, k in enumerate(x["kalemler"]))
     satirlar = "".join(
         f"<tr class='{'kapali' if x['odeme_zamani'] else ''}'><td>{x['id']}</td><td>{gun(x['olusturma'])}</td>"
         f"<td>{ilaclar(x)}</td>"
@@ -4506,7 +4508,7 @@ th{{background:#eee}} .h{{font-family:Consolas,monospace;font-size:10px;word-bre
 <tr><td>Borçtan düşülme</td><td>{odeme}</td></tr>
 {f"<tr><td>Not</td><td>{esc(d['notlar'])}</td></tr>" if d['notlar'] else ""}
 </table>
-{hasta_gecmis}<h2>Alınan ilaçlar</h2><table><tr><th>#</th><th>İlaç</th><th>Barkod</th><th>Karekod seri no</th><th>Son kullanma</th><th>Parti no</th><th>Adet</th><th>Ödeme</th></tr>{kalem}</table>
+{hasta_gecmis}<h2>Alınan ilaçlar (toplam {sum(int(k.get('adet') or 1) for k in d['kalemler'])} kutu)</h2><table><tr><th>#</th><th>İlaç</th><th>Barkod</th><th>Karekod seri no</th><th>Son kullanma</th><th>Parti no</th><th>Adet</th><th>Ödeme</th></tr>{kalem}</table>
 {odeme_tablo}
 <h2>Gönderilen onay SMS'leri</h2><table><tr><th>Gönderim</th><th>Telefon</th><th>Sağlayıcı</th><th>Sağlayıcı mesaj no</th><th>Kod durumu</th><th>Telefona teslim</th></tr>{sms}</table>
 <p style="font-size:12px">SMS metni: {esc(d['sms'][-1]['mesaj']) if d['sms'] else '-'}</p>

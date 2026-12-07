@@ -148,8 +148,9 @@ th{font-size:13px;color:var(--soluk);font-weight:600}
         <button class="b" onclick="gizle('elle');odakBarkod()">Vazgeç</button>
       </div>
     </div>
-    <table style="margin-top:10px"><thead><tr><th>İlaç</th><th>Barkod</th><th style="width:120px">Adet</th><th style="width:60px"></th></tr></thead>
-      <tbody id="kalemler"><tr><td colspan="4" class="soluk">Henüz ilaç okutulmadı.</td></tr></tbody></table>
+    <table style="margin-top:10px"><thead><tr><th style="width:40px">#</th><th>İlaç</th><th>Barkod</th><th style="width:120px">Adet</th><th style="width:60px"></th></tr></thead>
+      <tbody id="kalemler"><tr><td colspan="5" class="soluk">Henüz ilaç okutulmadı.</td></tr></tbody></table>
+    <div id="kalemToplam" style="margin-top:6px;font-weight:600"></div>
     <p><input id="notlar" placeholder="Not (isteğe bağlı, ör. reçete no)" style="width:100%"></p>
   </div>
 
@@ -729,17 +730,17 @@ function odemeSatiri(x, duzeltme) {
   const odenmisHtml = odenmisler.length && (!x.odeme_zamani || hepsiIlacIlac) ? odenmisler.map(k => `<div style="margin-top:4px;padding:4px 8px;background:#f0fdf4;border-radius:6px">
       <span class="etiket e-odendi">Ödendi</span> ${esc(k.ilac_adi)} <span class="soluk">(${tarih(k.odeme_zamani)})</span>
       ${duzeltme ? `<label style="margin-left:8px"><input type="checkbox" class="igSec" value="${k.id}" onchange="topluOzet()"> <b>Bu ilacın ödemesini geri al</b></label>` : ''}</div>`).join('') : '';
-  const bilgi = `<div><b>No ${x.id}</b> <span class="soluk">${tarih(x.olusturma)} · ${x.kalemler.length} ilaç</span></div>`
+  const bilgi = `<div><b>No ${x.id}</b> <span class="soluk">${tarih(x.olusturma)} · ${ilacSayi(x.kalemler)}</span></div>`
     + kismiler.map(k => `<div style="margin-top:4px;padding:4px 8px;background:#fffbeb;border-radius:6px">Kısmi ödeme${k.ilac_adi ? ' (' + esc(k.ilac_adi) + ')' : ''}: <b>${esc(k.tutar || 'tutarsız')}</b> <span class="soluk">(${tarih(k.zaman)})</span>
         <label style="margin-left:8px"><input type="checkbox" class="kiSec" value="${k.id}" onchange="topluOzet()"> <b>Bu kısmi ödemeyi geri al</b></label></div>`).join('');
   if (x.odeme_zamani) return `<div data-id="${x.id}" style="border:1px solid var(--cizgi);border-radius:8px;padding:8px 10px;margin:6px 0;background:#f0fdf4">${bilgi}
-      <div class="soluk" style="margin-top:4px">${x.kalemler.map(k => esc(k.ilac_adi)).join(', ')}</div>
+      <div class="soluk" style="margin-top:4px">${x.kalemler.map((k, i) => (i + 1) + '. ' + esc(k.ilac_adi) + (k.adet > 1 ? ' ×' + k.adet : '')).join(', ')}</div>
       <div class="satir" style="margin-top:4px"><span class="etiket e-odendi">Borçtan düşülmüş · ${tarih(x.odeme_zamani)}</span>
       <label><input type="checkbox" id="tt_geri${x.id}" onchange="topluOzet()"> <b>Geri aç</b> (tekrar açık borç olsun)</label></div>
       ${duzeltme && hepsiIlacIlac ? `<p class="soluk" style="margin:6px 0 0">Bu kayıt ilaç ilaç ödenerek kapanmış. İsterseniz tek bir ilacın ödemesini geri alabilirsiniz (kayıt tekrar açık borç olur):</p>` + odenmisHtml : ''}</div>`;
   const acik = x.kalemler.filter(k => !ilacOdenmis(k));
-  const ilacSatirlari = acik.map(k => `<div data-kalem="${k.id}" style="padding:6px 0;border-top:1px dashed var(--cizgi)">
-      <div><b>${esc(k.ilac_adi)}</b>${k.adet > 1 ? ` ×${k.adet}` : ''}${karekodBilgi({seri: k.seri_no, skt: k.skt, parti: k.parti_no})}
+  const ilacSatirlari = acik.map((k, i) => `<div data-kalem="${k.id}" style="padding:6px 0;border-top:1px dashed var(--cizgi)">
+      <div>${sira(i)}<b>${esc(k.ilac_adi)}</b>${k.adet > 1 ? ` ×${k.adet}` : ''}${karekodBilgi({seri: k.seri_no, skt: k.skt, parti: k.parti_no})}
         ${(k.kismi || []).length ? `<div class="soluk" style="font-size:12px">Bu ilaca daha önce kısmi ödeme: ${k.kismi.map(z => esc(z.tutar)).join(', ')}</div>` : ''}</div>
       <div class="satir" style="margin-top:2px">
         <label><input type="radio" name="ik${k.id}" value="yok" checked onchange="ilacTur(${k.id})"> Dokunma</label>
@@ -747,7 +748,7 @@ function odemeSatiri(x, duzeltme) {
         <label><input type="radio" name="ik${k.id}" value="kismi" onchange="ilacTur(${k.id})"> Kısmi ödeme</label>
         <input id="ik_tutar${k.id}" class="gizli" inputmode="decimal" style="width:130px" placeholder="Tutar, ör. 150"></div></div>`).join('');
   return `<div data-id="${x.id}" style="border:1px solid var(--cizgi);border-radius:8px;padding:8px 10px;margin:6px 0">${bilgi}
-      <div class="soluk" style="margin-top:4px">Açık ilaçlar: ${acik.map(k => esc(k.ilac_adi)).join(', ')}</div>${odenmisHtml}
+      <div class="soluk" style="margin-top:4px">Açık ilaçlar (${ilacSayi(acik)}): ${acik.map((k, i) => (i + 1) + '. ' + esc(k.ilac_adi) + (k.adet > 1 ? ' ×' + k.adet : '')).join(', ')}</div>${odenmisHtml}
       <div class="satir" style="margin-top:6px">
         ${duzeltme ? `<label><input type="radio" name="tt${x.id}" value="yok" checked onchange="topluTur(${x.id})"> Dokunma</label>` : ''}
         <label><input type="radio" name="tt${x.id}" value="tam" ${duzeltme ? '' : 'checked'} onchange="topluTur(${x.id})"> Tamamı ödendi</label>
@@ -1042,10 +1043,11 @@ function karekodBilgi(k) {
 }
 function kalemCiz() {
   const kilit = !!ISLEM_ID;
-  $('kalemler').innerHTML = KALEMLER.length ? KALEMLER.map((k,i) => `<tr><td><b>${esc(k.ilac_adi)}</b>${karekodBilgi(k)}</td><td class="soluk">${esc(k.barkod||'-')}</td>
-    <td>${kilit || k.seri ? k.adet : `<input type="number" min="1" max="999" value="${k.adet}" style="width:80px" onchange="KALEMLER[${i}].adet=Math.max(1,parseInt(this.value)||1)">`}</td>
+  $('kalemler').innerHTML = KALEMLER.length ? KALEMLER.map((k,i) => `<tr><td class="soluk">${i + 1}</td><td><b>${esc(k.ilac_adi)}</b>${karekodBilgi(k)}</td><td class="soluk">${esc(k.barkod||'-')}</td>
+    <td>${kilit || k.seri ? k.adet : `<input type="number" min="1" max="999" value="${k.adet}" style="width:80px" onchange="KALEMLER[${i}].adet=Math.max(1,parseInt(this.value)||1);kalemCiz()">`}</td>
     <td>${kilit ? '' : `<button class="b tehlike" onclick="KALEMLER.splice(${i},1);kalemCiz()">Sil</button>`}</td></tr>`).join('')
-    : '<tr><td colspan="4" class="soluk">Henüz ilaç okutulmadı.</td></tr>';
+    : '<tr><td colspan="5" class="soluk">Henüz ilaç okutulmadı.</td></tr>';
+  $('kalemToplam').textContent = KALEMLER.length ? 'Toplam: ' + ilacSayi(KALEMLER) : '';
 }
 
 // ---------- onay
@@ -1111,8 +1113,12 @@ function durumEtiket(i) {
   const gelen = i.teslim_alan ? ` <span class="etiket" style="background:#fee4e2;color:#912018" title="Kodu hasta değil, hasta yerine gelen kişi onayladı">Hasta onayı yok · ${esc(i.teslim_alan.ad)}</span>` : '';
   return durumEtiket_(i) + kanit + gelen;
 }
+function kutuSay(l) { return l.reduce((t, k) => t + (parseInt(k.adet) || 1), 0); }
+function ilacSayi(l) { const n = kutuSay(l); return n === l.length ? `${n} ilaç` : `${n} kutu (${l.length} satır)`; }
+function sira(i) { return `<span class="soluk" style="display:inline-block;min-width:26px">${i + 1}.</span>`; }
 function ilacListe(x) {
-  return x.kalemler.map(k => esc(k.ilac_adi) + (k.adet>1?` ×${k.adet}`:'')
+  return (x.kalemler.length > 1 ? `<div style="font-weight:600;margin-bottom:2px">Toplam ${ilacSayi(x.kalemler)}</div>` : '')
+    + x.kalemler.map((k, i) => sira(i) + esc(k.ilac_adi) + (k.adet>1?` ×${k.adet}`:'')
     + (k.odeme_zamani && !x.odeme_zamani ? ' <span class="etiket e-odendi" style="font-size:11px">ödendi</span>' : '')).join('<br>');
 }
 function durumEtiket_(i) {
@@ -1192,7 +1198,8 @@ async function detay(id) {
     ${d.teslim_alan ? `<p class="mesaj m-hata" style="margin:4px 0"><b>Hasta onayı yok.</b> Kodu hasta yerine gelen <b>${esc(d.teslim_alan.ad)}</b> (${esc(d.teslim_alan.telefon_g)}${d.teslim_alan.tc ? ', T.C. ' + esc(d.teslim_alan.tc) : ''}) onayladı. ${d.gelen_bilgi && d.gelen_bilgi.gonderildi ? `Hastaya bilgi SMS'i gönderildi (${tarih(d.gelen_bilgi.zaman)}).` : `<b>Hastaya bilgi SMS'i HENÜZ GİTMEDİ.</b> Program 15 dakikada bir kendisi yeniden dener. <button class="b" onclick="bilgiTekrar(${d.id})">Şimdi yeniden gönder</button><span id="btMesaj"></span>`}</p>` : ''}
     ${d.onay_yakin ? `<p class="mesaj m-bilgi" style="margin:4px 0">Kodu hastanın yetkili yakını <b>${esc(d.onay_yakin.ad)}</b> (${esc(d.onay_yakin.yakinlik)}, ${esc(d.onay_yakin.telefon_g)}) onayladı.</p>` : ''}
     <p class="soluk">Açan: ${esc(d.personel_adi)} (${tarih(d.olusturma)})${d.onaylayan_adi ? ` · Kodu giren: ${esc(d.onaylayan_adi)}`:''}${d.notlar ? ` · Not: ${esc(d.notlar)}`:''}${d.odeme_notu ? ` · Ödeme notu: ${esc(d.odeme_notu)}`:''}</p>
-    <table><tr><th>İlaç</th><th>Barkod</th><th>Adet</th>${d.durum==='onaylandi' ? '<th>Ödeme</th>' : ''}</tr>${d.kalemler.map(k => `<tr><td>${esc(k.ilac_adi)}${karekodBilgi({seri: k.seri_no, skt: k.skt, parti: k.parti_no})}</td><td>${esc(k.barkod||'-')}</td><td>${esc(k.adet)}</td>${d.durum==='onaylandi' ? `<td>${k.odeme_zamani ? `<span class="etiket e-odendi">Ödendi</span><div class="soluk">${tarih(k.odeme_zamani)}${k.odeme_personel ? ' · ' + esc(k.odeme_personel) : ''}</div>` : (d.odeme_zamani ? '<span class="etiket e-odendi">Ödendi</span><div class="soluk">kayıtla birlikte</div>' : '<span class="etiket e-acik">Ödenmedi</span>')}${(k.kismi || []).map(z => `<div class="soluk">Kısmi: ${esc(z.tutar)} (${tarih(z.zaman)})</div>`).join('')}</td>` : ''}</tr>`).join('')}</table>
+    <p style="margin:6px 0 2px;font-weight:600">Toplam ${ilacSayi(d.kalemler)}</p>
+    <table><tr><th>#</th><th>İlaç</th><th>Barkod</th><th>Adet</th>${d.durum==='onaylandi' ? '<th>Ödeme</th>' : ''}</tr>${d.kalemler.map((k, i) => `<tr><td class="soluk">${i + 1}</td><td>${esc(k.ilac_adi)}${karekodBilgi({seri: k.seri_no, skt: k.skt, parti: k.parti_no})}</td><td>${esc(k.barkod||'-')}</td><td>${esc(k.adet)}</td>${d.durum==='onaylandi' ? `<td>${k.odeme_zamani ? `<span class="etiket e-odendi">Ödendi</span><div class="soluk">${tarih(k.odeme_zamani)}${k.odeme_personel ? ' · ' + esc(k.odeme_personel) : ''}</div>` : (d.odeme_zamani ? '<span class="etiket e-odendi">Ödendi</span><div class="soluk">kayıtla birlikte</div>' : '<span class="etiket e-acik">Ödenmedi</span>')}${(k.kismi || []).map(z => `<div class="soluk">Kısmi: ${esc(z.tutar)} (${tarih(z.zaman)})</div>`).join('')}</td>` : ''}</tr>`).join('')}</table>
     <h2 style="margin-top:16px">Geçmiş</h2>
     <table>${d.denetim.map(r => `<tr><td style="white-space:nowrap">${tarih(r.zaman)}</td><td>${esc(r.olay === 'HASTA_KOD_ILE_ONAYLADI' && d.teslim_alan ? 'Kod onaylandı (hasta değil, hasta yerine gelen kişi)' : r.olay === 'HASTA_KOD_ILE_ONAYLADI' && d.onay_yakin ? 'Kod onaylandı (hastanın yetkili yakını)' : OLAY[r.olay]||r.olay)}${r.ithal ? ' <span class="soluk">(eski dosyadan)</span>' : ''}</td><td>${esc(r.personel_adi||'-')}</td></tr>`).join('')}</table>
     ${d.durum==='bekliyor' ? `<div class="mesaj m-bilgi" style="margin-top:12px"><b>Bu işlem hastanın onayını bekliyor.</b> Hastanın telefonuna gelen kodu girin ya da yeni kod gönderin.
