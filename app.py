@@ -1037,17 +1037,52 @@ def sms_gonder(telefon, mesaj):
     raise ApiHata(f"ayarlar.ini içindeki SMS sağlayıcısı tanınmadı: {s}")
 
 
+_DOGRUDAN = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def dis_ac(req, timeout):
+    """İnternete (Netgsm, GitHub) giden istek. 1.0.46: önce vekil sunucusuz (doğrudan) dener; olmazsa Windows'un
+    vekil ayarıyla dener. Kasadaki bilgisayarda Fiddler gibi bir programın bıraktığı vekil ayarı SMS'i ve
+    güncellemeyi durdurmasın."""
+    try:
+        return _DOGRUDAN.open(req, timeout=timeout)
+    except urllib.error.HTTPError:
+        raise
+    except Exception as e1:
+        if not urllib.request.getproxies():
+            raise
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except Exception as e2:
+            raise urllib.error.URLError(f"doğrudan: {e1}; vekil ile: {e2}")
+
+
+def _hata_ozet(e):
+    m = str(getattr(e, "reason", "") or e)
+    if "11001" in m or "getaddrinfo" in m or "Name or service" in m:
+        return "internet yok ya da adres çözülemiyor"
+    if "CERTIFICATE" in m.upper():
+        return "güvenli bağlantı sertifikası doğrulanamadı"
+    if "timed out" in m or "10060" in m:
+        return "zaman aşımı"
+    if "10061" in m or "refused" in m:
+        return "bağlantı reddedildi"
+    return m[:120]
+
+
 def _http_json(url, veri, basliklar):
     req = urllib.request.Request(url, data=json.dumps(veri, ensure_ascii=False).encode("utf-8"),
                                  headers={"Content-Type": "application/json", **basliklar}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with dis_ac(req, 20) as r:
             return r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.read().decode("utf-8", "replace") or f"HTTP {e.code}"
     except Exception as e:  # ağ hatası
         print("SMS sağlayıcısına bağlanılamadı:", e)
-        raise ApiHata("SMS sağlayıcısına bağlanılamadı. İnternet bağlantısını kontrol edin.", 502)
+        raise ApiHata(f"SMS sağlayıcısına bağlanılamadı ({_hata_ozet(e)}). İnternet bağlantısını kontrol edin.", 502)
 
 
 def _netgsm(telefon, mesaj):
@@ -4809,7 +4844,10 @@ def _indir(url, zaman_asimi=60):
         raise ValueError("Güvensiz adres: " + url)
     req = urllib.request.Request(url, headers={"User-Agent": "VeresiyeOnay/" + SURUM,
                                                "Accept": "application/octet-stream, application/json"})
-    with urllib.request.urlopen(req, timeout=zaman_asimi) as r:
+    if url.startswith("http://127.0.0.1"):
+        with urllib.request.urlopen(req, timeout=zaman_asimi) as r:
+            return r.read()
+    with dis_ac(req, zaman_asimi) as r:
         return r.read()
 
 
